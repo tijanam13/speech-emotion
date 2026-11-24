@@ -1,0 +1,18 @@
+(ns speech-emotion.network-test
+  (:require [midje.sweet :refer :all]
+            [speech-emotion.network :refer :all]))
+
+(facts "about float-tensor"
+       (.numel (float-tensor [[1 2 3] [4 5 6]])) => 6
+       (.dim (float-tensor [[1 2 3] [4 5 6]]))   => 2)
+
+(facts "about long-tensor and tensor->vec"
+       (tensor->vec (long-tensor [3 1 2])) => [3 1 2])
+
+(facts "about train! and predict"
+       (let [network (make-network 2 8 2)
+             rows [[-1.0 -1.0] [1.0 1.0]]
+             losses (train! network rows [0 1] 200 0.05)]
+         (count losses)                        => 200
+         (< (last losses) (first losses))      => true
+         (predict network rows)                => [0 1]))
