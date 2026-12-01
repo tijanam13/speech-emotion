@@ -154,6 +154,13 @@
   [results]
   (frequencies (map (fn [r] [(:actual r) (:predicted r)]) results)))
 
+(defn emotion-accuracy
+  "Accuracy for each emotion separately."
+  [results]
+  (into {}
+        (map (fn [[emotion rs]] [emotion (accuracy rs)])
+             (group-by :actual results))))
+
 ;; network data
 
 (def emotion-order

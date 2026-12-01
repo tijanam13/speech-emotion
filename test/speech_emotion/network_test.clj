@@ -16,3 +16,10 @@
          (count losses)                        => 200
          (< (last losses) (first losses))      => true
          (predict network rows)                => [0 1]))
+
+(facts "about set-seed!"
+       (let [losses (fn []
+                      (set-seed! 7)
+                      (train! (make-network 2 4 2)
+                              [[-1.0 -1.0] [1.0 1.0]] [0 1] 5 0.05))]
+         (losses) => (losses)))

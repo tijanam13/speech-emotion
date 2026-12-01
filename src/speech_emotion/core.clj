@@ -80,6 +80,7 @@
         inputs (fn [recordings]
                  (map #(analysis/normalize stats (analysis/feature-vector %))
                       recordings))
+        _ (network/set-seed! 42)
         net (network/make-network 2 16 (count analysis/emotion-order))]
     (network/train! net
                     (inputs train)
@@ -107,6 +108,8 @@
         (println "Train:" (count @train) "Test:" (count @test))
         (println "Nearest centroid accuracy:" (analysis/accuracy predictions))
         (println "Neural network accuracy:" (analysis/accuracy nn-predictions))
+        (println "Neural network accuracy per emotion:"
+                 (analysis/emotion-accuracy nn-predictions))
         (println "Neural network confusion matrix:"
                  (analysis/confusion-matrix nn-predictions))))))
 

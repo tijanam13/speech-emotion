@@ -99,6 +99,9 @@
        (confusion-matrix results) => {[:angry :angry] 1
                                       [:sad :angry]   1})
 
+(facts "about emotion-accuracy"
+       (emotion-accuracy results) => {:angry 1.0 :sad 0.0})
+
 ;; network data
 
 (facts "about emotion-index and index->emotion"

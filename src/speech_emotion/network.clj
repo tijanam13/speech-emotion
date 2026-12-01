@@ -4,6 +4,11 @@
                                  Adam AdamOptions LongOptional)
            (org.bytedeco.pytorch.global torch)))
 
+(defn set-seed!
+  "Fixed random seed, so training gives the same result."
+  [seed]
+  (torch/manual_seed (long seed)))
+
 (defn float-tensor
   "Rows to a float tensor."
   [rows]
