@@ -41,8 +41,10 @@
          => true))
 
 (facts "about network-results"
-       (let [train [{:emotion :sad :loudness 0.0 :zcr 0.0}
-                    {:emotion :angry :loudness 1.0 :zcr 1.0}]
+       (let [train [{:emotion :sad :loudness 0.0 :zcr 0.0
+                     :loudness-std 0.0 :zcr-std 0.0 :peak 0.0}
+                    {:emotion :angry :loudness 1.0 :zcr 1.0
+                     :loudness-std 1.0 :zcr-std 1.0 :peak 1.0}]
              results (network-results train train)]
          (map :actual results)    => [:sad :angry]
          (map :predicted results) => [:sad :angry]))
@@ -50,3 +52,10 @@
 (facts "about run"
        (str/includes? (with-out-str (run "no-such-folder")) "No recordings found")
        => true)
+
+(facts "about save-results!"
+       (let [file (java.io.File/createTempFile "results" ".edn")]
+         (save-results! (.getPath file) {:run 1})
+         (save-results! (.getPath file) {:run 2})
+         (map read-string (str/split-lines (slurp file)))
+         => [{:run 1} {:run 2}]))

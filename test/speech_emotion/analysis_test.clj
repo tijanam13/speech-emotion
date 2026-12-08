@@ -50,8 +50,18 @@
        (zero-crossing-rate [1.0 2.0 3.0])       => 0.0
        (zero-crossing-rate [1.0 -1.0 1.0 -1.0]) => 1.0)
 
+(facts "about frames"
+       (frames 2 2 [1 2 3 4 5]) => [[1 2] [3 4]]
+       (frames 2 1 [1 2 3])     => [[1 2] [2 3]]
+       (frames 4 2 [1 2])       => [[1 2]])
+
+(facts "about peak"
+       (peak [0.1 0.7 0.3]) => 0.7
+       (peak [])            => 0.0)
+
 (facts "about features"
-       (features [0.5 -0.5 0.5 -0.5]) => {:loudness 0.5 :zcr 1.0})
+       (features [0.5 -0.5 0.5 -0.5])
+       => {:loudness 0.5 :zcr 1.0 :loudness-std 0.0 :zcr-std 0.0 :peak 0.5})
 
 ;; classifier
 
@@ -102,6 +112,12 @@
 (facts "about emotion-accuracy"
        (emotion-accuracy results) => {:angry 1.0 :sad 0.0})
 
+(facts "about summary"
+       (summary results results)
+       => {:centroid-accuracy   0.5
+           :network-accuracy    0.5
+           :network-per-emotion {:angry 1.0 :sad 0.0}})
+
 ;; network data
 
 (facts "about emotion-index and index->emotion"
@@ -111,7 +127,9 @@
        (index->emotion (emotion-index :sad)) => :sad)
 
 (facts "about feature-vector"
-       (feature-vector {:emotion :sad :loudness 0.1 :zcr 0.2}) => [0.1 0.2])
+       (feature-vector {:emotion :sad :loudness 0.1 :zcr 0.2
+                        :loudness-std 0.3 :zcr-std 0.4 :peak 0.5})
+       => [0.1 0.2 0.3 0.4 0.5])
 
 (facts "about std-dev"
        (std-dev [1.0 1.0 1.0]) => 0.0

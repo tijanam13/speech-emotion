@@ -60,7 +60,33 @@
   {:train (remove test-actor? dataset)
    :test  (filter test-actor? dataset)})
 
+;; statistics
+
+(defn average
+  "Average of a list of numbers."
+  [numbers]
+  (/ (reduce + numbers) (count numbers)))
+
+(defn std-dev
+  "Standard deviation of numbers."
+  [numbers]
+  (let [m (average numbers)]
+    (Math/sqrt (average (map (fn [x] (* (- x m) (- x m))) numbers)))))
+
+(defn peak
+  "Largest number, 0.0 if there are none."
+  [numbers]
+  (if (empty? numbers) 0.0 (apply max numbers)))
+
 ;; features
+
+(def frame-size
+  "Samples in one frame: 25 ms at 48 kHz."
+  1200)
+
+(def frame-step
+  "Samples between frame starts: 10 ms at 48 kHz."
+  480)
 
 (defn samples-from-bytes
   "16-bit audio bytes to samples between -1.0 and 1.0 (first channel)."
@@ -92,18 +118,25 @@
       0.0
       (double (/ (count changes) (count pairs))))))
 
+(defn frames
+  "Overlapping frames of n samples, a new one every step samples."
+  [n step samples]
+  (let [fs (partition n step samples)]
+    (if (empty? fs) [samples] fs)))
+
 (defn features
-  "Loudness and zero-crossing rate of the samples."
+  "Loudness and zcr, and how they change from frame to frame."
   [samples]
-  {:loudness (loudness samples)
-   :zcr      (zero-crossing-rate samples)})
+  (let [fs (frames frame-size frame-step samples)
+        frame-loudness (map loudness fs)
+        frame-zcr (map zero-crossing-rate fs)]
+    {:loudness     (loudness samples)
+     :zcr          (zero-crossing-rate samples)
+     :loudness-std (std-dev frame-loudness)
+     :zcr-std      (std-dev frame-zcr)
+     :peak         (peak frame-loudness)}))
 
 ;; nearest centroid
-
-(defn average
-  "Average of a list of numbers."
-  [numbers]
-  (/ (reduce + numbers) (count numbers)))
 
 (defn centroid
   "Average loudness and zcr of a group of recordings."
@@ -161,6 +194,13 @@
         (map (fn [[emotion rs]] [emotion (accuracy rs)])
              (group-by :actual results))))
 
+(defn summary
+  "Main numbers of one run."
+  [centroid-results network-results]
+  {:centroid-accuracy   (accuracy centroid-results)
+   :network-accuracy    (accuracy network-results)
+   :network-per-emotion (emotion-accuracy network-results)})
+
 ;; network data
 
 (def emotion-order
@@ -176,16 +216,13 @@
   [index]
   (get emotion-order index))
 
+(def feature-keys
+  [:loudness :zcr :loudness-std :zcr-std :peak])
+
 (defn feature-vector
   "Features as a vector."
   [recording]
-  [(:loudness recording) (:zcr recording)])
-
-(defn std-dev
-  "Standard deviation of numbers."
-  [numbers]
-  (let [m (average numbers)]
-    (Math/sqrt (average (map (fn [x] (* (- x m) (- x m))) numbers)))))
+  (mapv #(get recording %) feature-keys))
 
 (defn feature-stats
   "Mean and std of each feature."

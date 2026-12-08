@@ -76,12 +76,14 @@
 (defn network-results
   "Trains the network, predicts test."
   [train test]
+  (network/set-seed! 42)
   (let [stats (analysis/feature-stats (map analysis/feature-vector train))
         inputs (fn [recordings]
                  (map #(analysis/normalize stats (analysis/feature-vector %))
                       recordings))
-        _ (network/set-seed! 42)
-        net (network/make-network 2 16 (count analysis/emotion-order))]
+        net (network/make-network (count analysis/feature-keys)
+                                  16
+                                  (count analysis/emotion-order))]
     (network/train! net
                     (inputs train)
                     (map #(analysis/emotion-index (:emotion %)) train)
@@ -90,6 +92,11 @@
     (analysis/label-results (map :emotion test)
                             (map analysis/index->emotion
                                  (network/predict net (inputs test))))))
+
+(defn save-results!
+  "Appends one run to a results file."
+  [file run]
+  (spit file (prn-str run) :append true))
 
 (defn run
   "Trains, tests and prints results."
@@ -111,7 +118,12 @@
         (println "Neural network accuracy per emotion:"
                  (analysis/emotion-accuracy nn-predictions))
         (println "Neural network confusion matrix:"
-                 (analysis/confusion-matrix nn-predictions))))))
+                 (analysis/confusion-matrix nn-predictions))
+        (save-results! "results.edn"
+                       (assoc (analysis/summary predictions nn-predictions)
+                         :date (str (java.time.LocalDate/now))
+                         :features analysis/feature-keys))
+        (println "Results saved to results.edn")))))
 
 (defn -main
   [& args]
