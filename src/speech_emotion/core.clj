@@ -122,7 +122,8 @@
         (save-results! "results.edn"
                        (assoc (analysis/summary predictions nn-predictions)
                          :date (str (java.time.LocalDate/now))
-                         :features analysis/feature-keys))
+                         :features analysis/feature-keys
+                         :frame-size analysis/frame-size))
         (println "Results saved to results.edn")))))
 
 (defn -main
