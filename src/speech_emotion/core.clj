@@ -81,7 +81,7 @@
         inputs (fn [recordings]
                  (map #(analysis/normalize stats (analysis/feature-vector %))
                       recordings))
-        net (network/make-network (count analysis/feature-keys)
+        net (network/make-network (count (analysis/feature-vector (first train)))
                                   16
                                   (count analysis/emotion-order))]
     (network/train! net
@@ -92,6 +92,13 @@
     (analysis/label-results (map :emotion test)
                             (map analysis/index->emotion
                                  (network/predict net (inputs test))))))
+
+(defn timed
+  "Result and duration in ms."
+  [f]
+  (let [start (System/nanoTime)
+        result (f)]
+    [result (quot (- (System/nanoTime) start) 1000000)]))
 
 (defn save-results!
   "Appends one run to a results file."
@@ -108,11 +115,15 @@
       (println "No recordings found. Check the path to the RAVDESS folder.")
       (let [split (analysis/split-by-actor recordings)
             progress (progress-counter)
-            train (future (extract-all (:train split) progress))
-            test (future (extract-all (:test split) progress))
-            predictions (analysis/evaluate @train @test)
-            nn-predictions (network-results @train @test)]
-        (println "Train:" (count @train) "Test:" (count @test))
+            [[train test] extract-ms]
+            (timed #(let [train (future (extract-all (:train split) progress))
+                          test (future (extract-all (:test split) progress))]
+                      [@train @test]))
+            predictions (analysis/evaluate train test)
+            [nn-predictions train-ms] (timed #(network-results train test))]
+        (println "Train:" (count train) "Test:" (count test))
+        (println "Feature extraction time:" extract-ms "ms")
+        (println "Network training time:" train-ms "ms")
         (println "Nearest centroid accuracy:" (analysis/accuracy predictions))
         (println "Neural network accuracy:" (analysis/accuracy nn-predictions))
         (println "Neural network accuracy per emotion:"
@@ -123,7 +134,9 @@
                        (assoc (analysis/summary predictions nn-predictions)
                          :date (str (java.time.LocalDate/now))
                          :features analysis/feature-keys
-                         :frame-size analysis/frame-size))
+                         :frame-size analysis/frame-size
+                         :extract-ms extract-ms
+                         :train-ms train-ms))
         (println "Results saved to results.edn")))))
 
 (defn -main

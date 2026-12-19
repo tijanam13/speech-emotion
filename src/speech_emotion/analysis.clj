@@ -1,7 +1,9 @@
 (ns speech-emotion.analysis
   "Labels, audio features and classifiers."
   (:require [clojure.string :as str])
-  (:import (java.nio ByteBuffer ByteOrder)))
+  (:import (java.nio ByteBuffer ByteOrder)
+           (org.bytedeco.javacpp DoublePointer)
+           (org.bytedeco.fftw.global fftw3)))
 
 ;; labels
 
@@ -90,51 +92,194 @@
 
 (defn samples-from-bytes
   "16-bit audio bytes to samples between -1.0 and 1.0 (first channel)."
-  [audio-bytes channel-count big-endian]
+  [^bytes audio-bytes channel-count big-endian]
   (let [buffer (.order (ByteBuffer/wrap audio-bytes)
                        (if big-endian
                          ByteOrder/BIG_ENDIAN
                          ByteOrder/LITTLE_ENDIAN))
-        step (* 2 channel-count)]
-    (double-array
-      (map (fn [i] (/ (.getShort buffer (int (* i step))) 32768.0))
-           (range (quot (count audio-bytes) step))))))
+        step (* 2 (long channel-count))
+        n (quot (alength audio-bytes) step)
+        samples (double-array n)]
+    (dotimes [i n]
+      (aset samples i (/ (.getShort buffer (int (* i step))) 32768.0)))
+    samples))
 
-(defn loudness
-  "RMS of the samples."
-  [samples]
-  (let [n (count samples)]
-    (if (zero? n)
-      0.0
-      (Math/sqrt (/ (reduce + (map (fn [x] (* x x)) samples))
-                    n)))))
+(defn rms
+  "RMS of samples from start to end."
+  ^double [^doubles xs ^long start ^long end]
+  (if (< start end)
+    (Math/sqrt (/ (loop [i start acc 0.0]
+                    (if (< i end)
+                      (recur (inc i) (+ acc (* (aget xs i) (aget xs i))))
+                      acc))
+                  (- end start)))
+    0.0))
 
-(defn zero-crossing-rate
-  "How often the signal changes sign."
-  [samples]
-  (let [pairs (partition 2 1 samples)
-        changes (filter (fn [[a b]] (not= (pos? a) (pos? b))) pairs)]
-    (if (empty? pairs)
-      0.0
-      (double (/ (count changes) (count pairs))))))
+(defn crossing-rate
+  "Zero-crossing rate from start to end."
+  [^doubles xs ^long start ^long end]
+  (let [pairs (- end start 1)]
+    (if (pos? pairs)
+      (double (/ (loop [i (inc start) changes 0]
+                   (if (< i end)
+                     (recur (inc i) (if (= (pos? (aget xs (dec i))) (pos? (aget xs i)))
+                                      changes
+                                      (inc changes)))
+                     changes))
+                 pairs))
+      0.0)))
 
-(defn frames
-  "Overlapping frames of n samples, a new one every step samples."
-  [n step samples]
-  (let [fs (partition n step samples)]
-    (if (empty? fs) [samples] fs)))
+(defn frame-starts
+  "Start of each full frame of n samples."
+  [n step length]
+  (range 0 (inc (- length n)) step))
+
+(defn frame-values
+  "f of each frame, or of all samples if none is full."
+  [f ^doubles xs]
+  (let [starts (frame-starts frame-size frame-step (alength xs))]
+    (if (empty? starts)
+      [(f xs 0 (alength xs))]
+      (map #(f xs % (+ % frame-size)) starts))))
+
+;; mfcc
+
+(def fft-size
+  "FFT length: first power of two above frame-size."
+  2048)
+
+(def mel-count
+  "Number of mel filters."
+  26)
+
+(def mfcc-count
+  "MFCC coefficients kept per frame."
+  13)
+
+(defn hz->mel
+  "Hertz to mel."
+  ^double [^double hz]
+  (* 2595.0 (Math/log10 (+ 1.0 (/ hz 700.0)))))
+
+(defn mel->hz
+  "Mel to hertz."
+  ^double [^double mel]
+  (* 700.0 (- (Math/pow 10.0 (/ mel 2595.0)) 1.0)))
+
+(defn mel-filterbank
+  "Triangular filters, each a start bin and weights."
+  [filters n rate]
+  (let [top (hz->mel (/ rate 2.0))
+        bin (fn [i] (long (Math/floor (double (/ (* (inc n) (mel->hz (/ (* top i) (inc filters))))
+                                                 rate)))))]
+    (mapv (fn [[lo mid hi]]
+            {:start   lo
+             :weights (double-array (map #(if (< % mid)
+                                            (/ (- % lo) (double (- mid lo)))
+                                            (/ (- hi %) (double (- hi mid))))
+                                         (range lo hi)))})
+          (partition 3 1 (map bin (range (+ filters 2)))))))
+
+(defn hamming
+  "Hamming window of n weights."
+  ^doubles [^long n]
+  (double-array (map #(- 0.54 (* 0.46 (Math/cos (/ (* 2.0 Math/PI %) (dec n)))))
+                     (range n))))
+
+(defn log-mel!
+  "Log energy through each filter of an FFTW spectrum."
+  ^doubles [^doubles out filterbank ^doubles spectrum]
+  (doseq [[m {:keys [start weights]}] (map-indexed vector filterbank)
+          :let [^doubles weights weights]]
+    (aset out (int m)
+          (Math/log (max 1e-10 (loop [j 0 acc 0.0]
+                                 (if (< j (alength weights))
+                                   (let [k (* 2 (+ (long start) j))
+                                         re (aget spectrum k)
+                                         im (aget spectrum (inc k))]
+                                     (recur (inc j) (+ acc (* (aget weights j)
+                                                              (+ (* re re) (* im im))))))
+                                   acc))))))
+  out)
+
+(def window
+  "Hamming window for one frame."
+  (hamming frame-size))
+
+(def filterbank
+  "Mel filters for RAVDESS frames."
+  (mel-filterbank mel-count fft-size 48000))
+
+(def flags
+  "FFTW planning flags."
+  (int (bit-or fftw3/FFTW_ESTIMATE fftw3/FFTW_UNALIGNED)))
+
+(def fft-plan
+  "FFTW plan: real frame to complex spectrum."
+  (with-open [in (DoublePointer. (long fft-size))
+              out (DoublePointer. (long (+ fft-size 2)))]
+    (fftw3/fftw_plan_dft_r2c_1d (int fft-size) in out flags)))
+
+(def dct-plan
+  "FFTW plan: DCT-II of the log mel energies."
+  (with-open [in (DoublePointer. (long mel-count))
+              out (DoublePointer. (long mel-count))]
+    (fftw3/fftw_plan_r2r_1d (int mel-count) in out (int fftw3/FFTW_REDFT10) flags)))
+
+(defn mfcc-frames
+  "MFCCs of each full frame, with FFTW."
+  [^doubles xs]
+  (with-open [in (doto (DoublePointer. (long fft-size)) (.put (double-array fft-size)))
+              out (DoublePointer. (long (+ fft-size 2)))
+              mel (DoublePointer. (long mel-count))
+              cepstrum (DoublePointer. (long mel-count))]
+    (let [frame (double-array frame-size)
+          spectrum (double-array (+ fft-size 2))
+          energies (double-array mel-count)]
+      (mapv (fn [start]
+              (dotimes [i frame-size]
+                (aset frame i (* (aget ^doubles window i) (aget xs (+ (long start) i)))))
+              (.put in frame)
+              (fftw3/fftw_execute_dft_r2c fft-plan in out)
+              (.get out spectrum)
+              (.put mel (log-mel! energies filterbank spectrum))
+              (fftw3/fftw_execute_r2r dct-plan mel cepstrum)
+              (let [coefficients (double-array mfcc-count)]
+                (.get cepstrum coefficients)
+                coefficients))
+            (frame-starts frame-size frame-step (alength xs))))))
+
+(defn column-stats
+  "Mean and std of each column, zeros if no rows."
+  [width rows]
+  (if (empty? rows)
+    {:mean (vec (repeat width 0.0)) :std (vec (repeat width 0.0))}
+    (let [n (count rows)
+          mean (mapv (fn [i] (/ (reduce + (map #(aget ^doubles % i) rows)) n))
+                     (range width))]
+      {:mean mean
+       :std  (mapv (fn [i]
+                     (Math/sqrt (double (/ (reduce + (map #(let [d (- (aget ^doubles % i) (mean i))]
+                                                             (* d d))
+                                                          rows))
+                                           n))))
+                   (range width))})))
+
+;; all features
 
 (defn features
-  "Loudness and zcr, and how they change from frame to frame."
-  [samples]
-  (let [fs (frames frame-size frame-step samples)
-        frame-loudness (map loudness fs)
-        frame-zcr (map zero-crossing-rate fs)]
-    {:loudness     (loudness samples)
-     :zcr          (zero-crossing-rate samples)
+  "Loudness, zcr, their change, and MFCC statistics."
+  [^doubles xs]
+  (let [length (alength xs)
+        frame-loudness (frame-values rms xs)
+        cepstra (column-stats mfcc-count (mfcc-frames xs))]
+    {:loudness     (rms xs 0 length)
+     :zcr          (crossing-rate xs 0 length)
      :loudness-std (std-dev frame-loudness)
-     :zcr-std      (std-dev frame-zcr)
-     :peak         (peak frame-loudness)}))
+     :zcr-std      (std-dev (frame-values crossing-rate xs))
+     :peak         (peak frame-loudness)
+     :mfcc-mean    (:mean cepstra)
+     :mfcc-std     (:std cepstra)}))
 
 ;; nearest centroid
 
@@ -217,12 +362,15 @@
   (get emotion-order index))
 
 (def feature-keys
-  [:loudness :zcr :loudness-std :zcr-std :peak])
+  [:loudness :zcr :loudness-std :zcr-std :peak :mfcc-mean :mfcc-std])
 
 (defn feature-vector
-  "Features as a vector."
+  "All features as one flat vector."
   [recording]
-  (mapv #(get recording %) feature-keys))
+  (vec (mapcat (fn [k]
+                 (let [v (get recording k)]
+                   (if (sequential? v) v [v])))
+               feature-keys)))
 
 (defn feature-stats
   "Mean and std of each feature."
