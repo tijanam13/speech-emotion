@@ -27,6 +27,8 @@
 
 (def test-actors #{23 24})
 
+(def validation-actors #{21 22})
+
 (defn file-name-parts
   "Parts of a RAVDESS file name, without .wav."
   [file-name]
@@ -51,16 +53,18 @@
      :gender     (gender actor)
      :speech?    (= vocal "01")}))
 
-(defn test-actor?
-  "Is the recording from a test actor?"
+(defn actor-group
+  "Train, validation or test, by actor."
   [recording]
-  (contains? test-actors (:actor recording)))
+  (condp contains? (:actor recording)
+    test-actors :test
+    validation-actors :validation
+    :train))
 
 (defn split-by-actor
-  "Splits recordings into :train and :test by actor."
+  "Splits recordings into :train, :validation and :test."
   [dataset]
-  {:train (remove test-actor? dataset)
-   :test  (filter test-actor? dataset)})
+  (group-by actor-group dataset))
 
 ;; statistics
 
@@ -156,20 +160,6 @@
   "MFCC coefficients kept per frame."
   13)
 
-(def pre-emphasis-factor
-  "How much high frequencies are boosted."
-  0.97)
-
-(defn pre-emphasis
-  "Boosts high frequencies: x[i] - a * x[i-1]."
-  ^doubles [^double a ^doubles xs]
-  (let [ys (aclone xs)]
-    (loop [i (dec (alength xs))]
-      (when (pos? i)
-        (aset ys i (- (aget xs i) (* a (aget xs (dec i)))))
-        (recur (dec i))))
-    ys))
-
 (defn hz->mel
   "Hertz to mel."
   ^double [^double hz]
@@ -208,11 +198,8 @@
     (aset out (int m)
           (Math/log (max 1e-10 (loop [j 0 acc 0.0]
                                  (if (< j (alength weights))
-                                   (let [k (* 2 (+ (long start) j))
-                                         re (aget spectrum k)
-                                         im (aget spectrum (inc k))]
-                                     (recur (inc j) (+ acc (* (aget weights j)
-                                                              (+ (* re re) (* im im))))))
+                                   (recur (inc j) (+ acc (* (aget weights j)
+                                                            (aget spectrum (* 2 (+ (long start) j))))))
                                    acc))))))
   out)
 
@@ -234,21 +221,62 @@
               out (DoublePointer. (long (+ fft-size 2)))]
     (fftw3/fftw_plan_dft_r2c_1d (int fft-size) in out flags)))
 
+(def acf-plan
+  "FFTW plan: power spectrum to autocorrelation."
+  (with-open [in (DoublePointer. (long (+ fft-size 2)))
+              out (DoublePointer. (long fft-size))]
+    (fftw3/fftw_plan_dft_c2r_1d (int fft-size) in out flags)))
+
+(def min-lag
+  "Shortest pitch period: 500 Hz."
+  96)
+
+(def max-lag
+  "Longest pitch period: 60 Hz."
+  800)
+
+(def voicing
+  "Least share of a voiced frame."
+  0.3)
+
+(defn power-spectrum!
+  "Squared magnitudes, in place."
+  ^doubles [^doubles spectrum]
+  (dotimes [k (quot (alength spectrum) 2)]
+    (let [re (aget spectrum (* 2 k))
+          im (aget spectrum (inc (* 2 k)))]
+      (aset spectrum (* 2 k) (+ (* re re) (* im im)))
+      (aset spectrum (inc (* 2 k)) 0.0)))
+  spectrum)
+
+(defn frame-pitch
+  "Pitch in Hz, 0.0 if unvoiced."
+  ^double [^doubles acf]
+  (let [lag (loop [i (long min-lag) best (long min-lag)]
+              (if (<= i (long max-lag))
+                (recur (inc i) (if (> (aget acf i) (aget acf best)) i best))
+                best))]
+    (if (> (aget acf lag) (* (double voicing) (aget acf 0)))
+      (/ 48000.0 lag)
+      0.0)))
+
 (def dct-plan
   "FFTW plan: DCT-II of the log mel energies."
   (with-open [in (DoublePointer. (long mel-count))
               out (DoublePointer. (long mel-count))]
     (fftw3/fftw_plan_r2r_1d (int mel-count) in out (int fftw3/FFTW_REDFT10) flags)))
 
-(defn mfcc-frames
-  "MFCCs of each full frame, with FFTW."
+(defn spectral-frames
+  "MFCCs and pitch of each frame."
   [^doubles xs]
   (with-open [in (doto (DoublePointer. (long fft-size)) (.put (double-array fft-size)))
               out (DoublePointer. (long (+ fft-size 2)))
+              acf-out (DoublePointer. (long fft-size))
               mel (DoublePointer. (long mel-count))
               cepstrum (DoublePointer. (long mel-count))]
     (let [frame (double-array frame-size)
           spectrum (double-array (+ fft-size 2))
+          acf (double-array fft-size)
           energies (double-array mel-count)]
       (mapv (fn [start]
               (dotimes [i frame-size]
@@ -256,45 +284,63 @@
               (.put in frame)
               (fftw3/fftw_execute_dft_r2c fft-plan in out)
               (.get out spectrum)
+              (.put out (power-spectrum! spectrum))
+              (fftw3/fftw_execute_dft_c2r acf-plan out acf-out)
+              (.get acf-out acf)
               (.put mel (log-mel! energies filterbank spectrum))
               (fftw3/fftw_execute_r2r dct-plan mel cepstrum)
               (let [coefficients (double-array mfcc-count)]
                 (.get cepstrum coefficients)
-                coefficients))
+                [coefficients (frame-pitch acf)]))
             (frame-starts frame-size frame-step (alength xs))))))
+
+(defn columns
+  "Columns of rows, zeros if none."
+  [width rows]
+  (if (empty? rows)
+    (repeat width [0.0])
+    (apply map vector rows)))
 
 (defn column-stats
   "Mean and std of each column, zeros if no rows."
   [width rows]
-  (if (empty? rows)
-    {:mean (vec (repeat width 0.0)) :std (vec (repeat width 0.0))}
-    (let [n (count rows)
-          mean (mapv (fn [i] (/ (reduce + (map #(aget ^doubles % i) rows)) n))
-                     (range width))]
-      {:mean mean
-       :std  (mapv (fn [i]
-                     (Math/sqrt (double (/ (reduce + (map #(let [d (- (aget ^doubles % i) (mean i))]
-                                                             (* d d))
-                                                          rows))
-                                           n))))
-                   (range width))})))
+  (let [cs (columns width rows)]
+    {:mean (mapv average cs)
+     :std  (mapv std-dev cs)}))
 
 ;; all features
+
+(def part-count
+  "Beginning, middle and end."
+  3)
+
+(defn part-means
+  "Column means of each consecutive part."
+  [width n rows]
+  (let [size (count rows)]
+    (vec (mapcat #(map average (columns width (subvec rows (quot (* % size) n)
+                                                      (quot (* (inc %) size) n))))
+                 (range n)))))
 
 (defn features
   "Loudness, zcr, their change, and MFCC statistics."
   [^doubles xs]
   (let [length (alength xs)
         frame-loudness (frame-values rms xs)
-        cepstra (column-stats mfcc-count
-                              (mfcc-frames (pre-emphasis pre-emphasis-factor xs)))]
+        spectral (spectral-frames xs)
+        frames (mapv first spectral)
+        cepstra (column-stats mfcc-count frames)
+        voiced (filterv pos? (map second spectral))]
     {:loudness     (rms xs 0 length)
      :zcr          (crossing-rate xs 0 length)
      :loudness-std (std-dev frame-loudness)
      :zcr-std      (std-dev (frame-values crossing-rate xs))
      :peak         (peak frame-loudness)
      :mfcc-mean    (:mean cepstra)
-     :mfcc-std     (:std cepstra)}))
+     :mfcc-std     (:std cepstra)
+     :mfcc-parts   (part-means mfcc-count part-count frames)
+     :pitch-mean   (if (seq voiced) (average voiced) 0.0)
+     :pitch-std    (if (seq voiced) (std-dev voiced) 0.0)}))
 
 ;; nearest centroid
 
@@ -307,23 +353,17 @@
 (defn centroids
   "One centroid per emotion."
   [recordings]
-  (into {}
-        (map (fn [emotion]
-               [emotion
-                (centroid (filter #(= emotion (:emotion %)) recordings))])
-             (distinct (map :emotion recordings)))))
+  (update-vals (group-by :emotion recordings) centroid))
 
 (defn distance
   "Distance between two recordings by their features."
   [a b]
-  (Math/sqrt (+ (Math/pow (- (:loudness a) (:loudness b)) 2)
-                (Math/pow (- (:zcr a) (:zcr b)) 2))))
+  (Math/hypot (- (:loudness a) (:loudness b)) (- (:zcr a) (:zcr b))))
 
 (defn predict
   "Emotion whose centroid is closest to the recording."
   [emotion-centroids recording]
-  (first (first (sort-by (fn [[_ c]] (distance recording c))
-                         emotion-centroids))))
+  (key (apply min-key #(distance recording (val %)) emotion-centroids)))
 
 (defn evaluate
   "Actual and predicted emotion for each test recording."
@@ -345,14 +385,12 @@
 (defn confusion-matrix
   "How many times each actual emotion was predicted as each emotion."
   [results]
-  (frequencies (map (fn [r] [(:actual r) (:predicted r)]) results)))
+  (frequencies (map (juxt :actual :predicted) results)))
 
 (defn emotion-accuracy
   "Accuracy for each emotion separately."
   [results]
-  (into {}
-        (map (fn [[emotion rs]] [emotion (accuracy rs)])
-             (group-by :actual results))))
+  (update-vals (group-by :actual results) accuracy))
 
 (defn summary
   "Main numbers of one run."
@@ -377,15 +415,13 @@
   (get emotion-order index))
 
 (def feature-keys
-  [:loudness :zcr :loudness-std :zcr-std :peak :mfcc-mean :mfcc-std])
+  [:loudness :zcr :loudness-std :zcr-std :peak :mfcc-mean :mfcc-std
+   :pitch-mean :pitch-std :mfcc-parts])
 
 (defn feature-vector
   "All features as one flat vector."
   [recording]
-  (vec (mapcat (fn [k]
-                 (let [v (get recording k)]
-                   (if (sequential? v) v [v])))
-               feature-keys)))
+  (vec (flatten (map recording feature-keys))))
 
 (defn feature-stats
   "Mean and std of each feature."
@@ -399,8 +435,3 @@
   [stats row]
   (mapv (fn [x m s] (if (zero? s) 0.0 (/ (- x m) s)))
         row (:means stats) (:stds stats)))
-
-(defn label-results
-  "Pairs actual and predicted emotions."
-  [actual predicted]
-  (map (fn [a p] {:actual a :predicted p}) actual predicted))

@@ -1,8 +1,7 @@
 (ns speech-emotion.network
   "Neural network with LibTorch."
-  (:import (org.bytedeco.javacpp FloatPointer)
-           (org.bytedeco.pytorch AbstractTensor Module LinearImpl
-                                 Adam AdamOptions LongOptional)
+  (:import (org.bytedeco.pytorch AbstractTensor Module LinearImpl
+                                 Adam AdamOptions LongOptional NoGradGuard)
            (org.bytedeco.pytorch.global torch)))
 
 (defn set-seed!
@@ -10,20 +9,11 @@
   [seed]
   (torch/manual_seed (long seed)))
 
-(defn float-pointer
-  "Rows into native float memory, copied once."
-  ^FloatPointer [rows]
-  (let [cols (count (first rows))
-        data (FloatPointer. (long (* (count rows) cols)))]
-    (doseq [[i row] (map-indexed vector rows)
-            [j x] (map-indexed vector row)]
-      (.put data (long (+ (* i cols) j)) (float x)))
-    data))
-
 (defn float-tensor
-  "Tensor over the pointer's memory, no copy."
-  [^FloatPointer data row-count col-count]
-  (torch/from_blob data (long-array [row-count col-count])))
+  "Rows to a float tensor, copied once."
+  [rows]
+  (AbstractTensor/create (float-array (apply concat rows))
+                         (long-array [(count rows) (count (first rows))])))
 
 (defn long-tensor
   "Numbers to a long tensor."
@@ -54,27 +44,28 @@
                      1))
 
 (defn train!
-  "Trains with Adam, returns losses."
-  [network rows labels epochs learning-rate]
-  (with-open [data (float-pointer rows)]
-    (let [optimizer (Adam. (.parameters (:module network))
-                           (AdamOptions. learning-rate))
-          x (float-tensor data (count rows) (count (first rows)))
-          y (long-tensor labels)]
-      (mapv (fn [_]
-              (.zero_grad optimizer)
-              (let [loss (torch/nll_loss (forward network x) y)]
-                (.backward loss)
-                (.step optimizer)
-                (.item_float loss)))
-            (range epochs)))))
+  "Trains with Adam, reports each epoch."
+  ([network x y epochs learning-rate]
+   (train! network x y epochs learning-rate identity))
+  ([network x y epochs learning-rate report]
+   (let [optimizer (Adam. (.parameters (:module network))
+                          (AdamOptions. learning-rate))]
+     (mapv (fn [_]
+             (.zero_grad optimizer)
+             (let [loss (torch/nll_loss (forward network x) y)]
+               (.backward loss)
+               (.step optimizer)
+               (report (.item_float loss))))
+           (range epochs)))))
+
+(defn loss
+  "Mean loss on rows with labels."
+  [network x y]
+  (with-open [_ (NoGradGuard.)]
+    (.item_float (torch/nll_loss (forward network x) y))))
 
 (defn predict
   "Most probable emotion for each row."
-  [network rows]
-  (with-open [data (float-pointer rows)]
-    (tensor->vec (.argmax (forward network
-                                   (float-tensor data (count rows)
-                                                 (count (first rows))))
-                          (LongOptional. 1)
-                          false))))
+  [network x]
+  (with-open [_ (NoGradGuard.)]
+    (tensor->vec (.argmax (forward network x) (LongOptional. 1) false))))
