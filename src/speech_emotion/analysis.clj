@@ -156,6 +156,20 @@
   "MFCC coefficients kept per frame."
   13)
 
+(def pre-emphasis-factor
+  "How much high frequencies are boosted."
+  0.97)
+
+(defn pre-emphasis
+  "Boosts high frequencies: x[i] - a * x[i-1]."
+  ^doubles [^double a ^doubles xs]
+  (let [ys (aclone xs)]
+    (loop [i (dec (alength xs))]
+      (when (pos? i)
+        (aset ys i (- (aget xs i) (* a (aget xs (dec i)))))
+        (recur (dec i))))
+    ys))
+
 (defn hz->mel
   "Hertz to mel."
   ^double [^double hz]
@@ -272,7 +286,8 @@
   [^doubles xs]
   (let [length (alength xs)
         frame-loudness (frame-values rms xs)
-        cepstra (column-stats mfcc-count (mfcc-frames xs))]
+        cepstra (column-stats mfcc-count
+                              (mfcc-frames (pre-emphasis pre-emphasis-factor xs)))]
     {:loudness     (rms xs 0 length)
      :zcr          (crossing-rate xs 0 length)
      :loudness-std (std-dev frame-loudness)

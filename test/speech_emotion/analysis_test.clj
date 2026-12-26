@@ -70,6 +70,10 @@
        (hz->mel 700.0) => (roughly 781.1728 0.001)
        (mel->hz (hz->mel 1000.0)) => (roughly 1000.0 1e-9))
 
+(facts "about pre-emphasis"
+       (vec (pre-emphasis 0.5 (double-array [1.0 2.0 3.0]))) => [1.0 1.5 2.0]
+       (vec (pre-emphasis 0.5 (double-array []))) => [])
+
 (facts "about hamming"
        (vec (hamming 3)) => (just [(roughly 0.08) (roughly 1.0) (roughly 0.08)]))
 

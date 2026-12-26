@@ -135,6 +135,7 @@
                          :date (str (java.time.LocalDate/now))
                          :features analysis/feature-keys
                          :frame-size analysis/frame-size
+                         :pre-emphasis analysis/pre-emphasis-factor
                          :extract-ms extract-ms
                          :train-ms train-ms))
         (println "Results saved to results.edn")))))
