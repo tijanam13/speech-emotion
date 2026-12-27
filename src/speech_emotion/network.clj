@@ -2,6 +2,7 @@
   "Neural networks with LibTorch."
   (:import (org.bytedeco.javacpp LongPointer PointerScope)
            (org.bytedeco.pytorch AbstractTensor Module LinearImpl Conv2dImpl
+                                 BatchNorm2dImpl BatchNormOptions DropoutImpl
                                  Adam AdamOptions LongOptional NoGradGuard)
            (org.bytedeco.pytorch.global torch)))
 
@@ -41,26 +42,35 @@
     {:module module
      :layers #(.forward last-layer (torch/relu (.forward first-layer %)))}))
 
+(def channels
+  "Filters in each convolution block."
+  [16 32 64 128])
+
 (defn conv-block
-  "Convolution, ReLU, 2x2 max pooling."
-  [conv x]
-  (torch/max_pool2d (torch/relu (.forward conv x)) (long-array [2 2])))
+  "Convolution, normalization, ReLU, 2x2 max pooling."
+  [x {:keys [conv norm]}]
+  (torch/max_pool2d (torch/relu (.forward norm (.forward conv x))) (long-array [2 2])))
 
 (defn make-cnn
-  "Two convolutions, averaged over three parts."
+  "Convolution blocks, averaged over three parts."
   [height width outputs]
   (let [module (Module.)
-        kernel (LongPointer. (long-array [3 3]))
-        conv1 (.register_module module "conv1" (Conv2dImpl. 1 16 kernel))
-        conv2 (.register_module module "conv2" (Conv2dImpl. 16 32 kernel))
-        output (.register_module module "output" (LinearImpl. (* 32 3) outputs))]
+        add #(.register_module module %1 %2)
+        blocks (mapv (fn [[in out]]
+                       {:conv (add (str "conv" out)
+                                   (Conv2dImpl. in out (LongPointer. (long-array [3 3]))))
+                        :norm (add (str "norm" out)
+                                   (BatchNorm2dImpl. (BatchNormOptions. (long out))))})
+                     (partition 2 1 (cons 1 channels)))
+        dropout (add "dropout" (DropoutImpl. 0.3))
+        output (add "output" (LinearImpl. (* 3 (peek channels)) outputs))]
     {:module     module
      :batch-size 32
      :layers     (fn [x]
-                   (let [image (.reshape x (long-array [-1 1 height width]))
-                         maps (conv-block conv2 (conv-block conv1 image))
+                   (let [images (.reshape x (long-array [-1 1 height width]))
+                         maps (reduce conv-block images blocks)
                          parts (torch/adaptive_avg_pool2d maps (long-array [3 1]))]
-                     (.forward output (.flatten parts 1 -1))))}))
+                     (.forward output (.forward dropout (.flatten parts 1 -1)))))}))
 
 (defn random-below
   "Random whole number from LibTorch."
@@ -68,13 +78,13 @@
   (.item_long (torch/randint (long n) (long-array [1]))))
 
 (defn augment
-  "Shifts images, hides some time and frequencies."
+  "Hides random parts of each image."
   [height width x]
-  (let [shift (* width (- (random-below 61) 30))
-        images (.reshape (.roll x (long-array [shift]) (long-array [1]))
-                         (long-array [-1 height width]))]
-    (.zero_ (.narrow images 1 (random-below (- height 30)) 30))
-    (.zero_ (.narrow images 2 (random-below (- width 4)) 4))
+  (let [images (.reshape x (long-array [-1 height width]))]
+    (doseq [i (range (.size images 0))
+            [dim size most] [[1 height 20] [2 width 10]]
+            :let [n (random-below (inc most))]]
+      (.zero_ (.narrow (.narrow images 0 i 1) dim (random-below (inc (- size n))) n)))
     images))
 
 (defn forward
@@ -93,6 +103,7 @@
 (defn step!
   "One Adam step, returns its loss."
   [network optimizer x y batch]
+  (.train (:module network) true)
   (with-open [_ (PointerScope.)]
     (let [rows #(if batch (.index_select % 0 batch) %)
           change (or (:augment network) identity)
@@ -118,6 +129,7 @@
 (defn loss
   "Mean loss on rows with labels."
   [network x y]
+  (.eval (:module network))
   (with-open [_ (NoGradGuard.)
               _ (PointerScope.)]
     (.item_float (torch/nll_loss (forward network x) y))))
@@ -125,6 +137,7 @@
 (defn predict
   "Most probable emotion for each row."
   [network x]
+  (.eval (:module network))
   (with-open [_ (NoGradGuard.)
               _ (PointerScope.)]
     (tensor->vec (.argmax (forward network x) (LongOptional. 1) false))))

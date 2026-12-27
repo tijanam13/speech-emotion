@@ -1,7 +1,8 @@
 (ns speech-emotion.network-test
   (:require [midje.sweet :refer :all]
             [speech-emotion.network :refer :all])
-  (:import (org.bytedeco.pytorch Adam AdamOptions Conv2dImpl)
+  (:import (org.bytedeco.pytorch Adam AdamOptions Conv2dImpl
+                                 BatchNorm2dImpl BatchNormOptions)
            (org.bytedeco.javacpp LongPointer)))
 
 (def x [[-1.0 -1.0] [1.0 1.0]])
@@ -20,9 +21,10 @@
          (.item_float (.sum p))    => (roughly 2.0 1e-5)))
 
 (facts "about conv-block"
-       (let [conv (Conv2dImpl. 1 2 (LongPointer. (long-array [3 3])))
+       (let [block {:conv (Conv2dImpl. 1 2 (LongPointer. (long-array [3 3])))
+                    :norm (BatchNorm2dImpl. (BatchNormOptions. 2))}
              image (.reshape (float-tensor [(repeat 80 1.0)]) (long-array [1 1 10 8]))
-             maps (conv-block conv image)]
+             maps (conv-block image block)]
          (map #(.size maps %) (range 4)) => [1 2 4 3]))
 
 (facts "about train! and predict"
@@ -53,17 +55,17 @@
 
 (facts "about augment"
        (set-seed! 1)
-       (let [ones (float-tensor (repeat 2 (repeat 400 1.0)))
-             images (augment 40 10 ones)]
-         (map #(.size images %) (range 3)) => [2 40 10]
-         (.item_float (.sum images))       => 120.0
-         (.item_float (.sum ones))         => 800.0))
+       (let [images (augment 40 12 (float-tensor (repeat 8 (repeat 480 1.0))))
+             sums (map #(.item_float (.sum (.narrow images 0 % 1))) (range 8))]
+         (map #(.size images %) (range 3)) => [8 40 12]
+         (every? #(<= 40.0 % 480.0) sums)  => true
+         (< 1 (count (distinct sums)))     => true))
 
 (facts "about make-cnn"
        (set-seed! 1)
-       (let [network (make-cnn 14 10 2)
-             images (float-tensor [(repeat 140 -1.0) (repeat 140 1.0)])
-             losses (train! network images (long-tensor [0 1]) 100 0.01)
+       (let [network (make-cnn 60 50 2)
+             images (float-tensor [(repeat 3000 -1.0) (repeat 3000 1.0)])
+             losses (train! network images (long-tensor [0 1]) 60 0.01)
              p (.exp (forward network images))]
          [(.size p 0) (.size p 1)]        => [2 2]
          (< (last losses) (first losses)) => true

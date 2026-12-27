@@ -119,9 +119,10 @@
          (first coefficients)                    => (roughly -1197.344 0.001)
          (second coefficients)                   => (roughly 0.0 1e-6)
          (second (first silence))                => 0.0
-         (map count (map peek silence))          => [26 26 26]
+         (map count (map peek silence))          => [64 64 64]
          (first (peek (first silence)))          => (roughly (Math/log 1e-10))
          (identical? (peek (first silence)) (peek (second silence))) => false
+         (= (seq (peek (first silence))) (seq (peek (first (spectral-frames tone))))) => false
          (second (first (spectral-frames tone))) => (roughly 200.0 3.0)
          (first (ffirst (spectral-frames tone))) => (roughly -185.473 0.001))
        (spectral-frames (double-array 4)) => [])
@@ -142,14 +143,14 @@
 (facts "about middle-frames"
        (let [long-frames (middle-frames (vec (range 304)))
              short-frames (middle-frames [:a :b])]
-         (count long-frames)                         => 300
-         [(first long-frames) (peek long-frames)]    => [2 301]
-         (count short-frames)                        => 300
+         (count long-frames)                         => 150
+         [(first long-frames) (peek long-frames)]    => [2 300]
+         (count short-frames)                        => 150
          [(first short-frames) (peek short-frames)]  => [:a :b]
-         (map vec (distinct (map vec (middle-frames [])))) => [(repeat 26 0.0)]))
+         (map vec (distinct (map vec (middle-frames [])))) => [(repeat 64 0.0)]))
 
 (facts "about features"
-       (count (:log-mel (features (double-array 4)))) => 300
+       (count (:log-mel (features (double-array 4)))) => 150
        (dissoc (features (double-array [0.5 -0.5 0.5 -0.5])) :log-mel)
        => {:loudness 0.5 :zcr 1.0 :loudness-std 0.0 :zcr-std 0.0 :peak 0.5
            :mfcc-mean (vec (repeat 13 0.0)) :mfcc-std (vec (repeat 13 0.0))

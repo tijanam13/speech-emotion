@@ -3,12 +3,11 @@
   (:require [speech-emotion.core :as core]))
 
 (def experiments
-  "Every combination of learning rate and augmentation."
-  (for [augmentation [false true]
-        learning-rate [0.001 0.003]]
+  "CNN without and with augmentation."
+  (for [augmentation [false true]]
     {#'core/augmentation  augmentation
-     #'core/learning-rate learning-rate
-     #'core/max-epochs    120}))
+     #'core/learning-rate 0.001
+     #'core/max-epochs    40}))
 
 (defn try-settings
   "Runs one experiment, nil if it fails."

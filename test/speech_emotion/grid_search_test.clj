@@ -4,7 +4,7 @@
             [speech-emotion.grid-search :refer :all]))
 
 (facts "about experiments"
-       (count (distinct experiments)) => 4)
+       (count (distinct experiments)) => 2)
 
 (facts "about best-settings"
        (best-settings [:a :b :c] [{:cv-accuracy 0.4} {:cv-accuracy 0.6} nil]) => :b)

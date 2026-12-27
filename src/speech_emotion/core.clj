@@ -71,7 +71,7 @@
 
 (def max-epochs
   "Upper limit for early stopping."
-  (if (= model :cnn) 60 100))
+  (if (= model :cnn) 40 100))
 
 (def learning-rate
   "Adam learning rate."
@@ -131,9 +131,9 @@
   (network/set-seed! seed)
   (let [outputs (count analysis/emotion-order)]
     (if (= model :cnn)
-      (cond-> (network/make-cnn analysis/image-frames analysis/mel-count outputs)
+      (cond-> (network/make-cnn analysis/image-frames analysis/image-mels outputs)
               augmentation (assoc :augment (partial network/augment analysis/image-frames
-                                                    analysis/mel-count)))
+                                                    analysis/image-mels)))
       (network/make-network inputs hidden outputs))))
 
 (defn timed
@@ -238,7 +238,7 @@
                      :speaker-normalization speaker-normalization
                      :mixed-actors mixed-actors
                      :model model
-                     :hidden (if (= model :cnn) [16 32] hidden)
+                     :hidden (if (= model :cnn) network/channels hidden)
                      :max-epochs max-epochs
                      :augmentation augmentation
                      :learning-rate learning-rate

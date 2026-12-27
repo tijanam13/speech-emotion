@@ -292,6 +292,14 @@
               out (DoublePointer. (long mel-count))]
     (fftw3/fftw_plan_r2r_1d (int mel-count) in out (int fftw3/FFTW_REDFT10) flags)))
 
+(def image-mels
+  "Mel bands in a CNN image."
+  64)
+
+(def image-filterbank
+  "Finer mel filters for the CNN."
+  (mel-filterbank image-mels fft-size 48000))
+
 (defn spectral-frames
   "MFCCs, pitch, log-mel per frame."
   [^doubles xs]
@@ -317,7 +325,9 @@
               (fftw3/fftw_execute_r2r dct-plan mel cepstrum)
               (let [coefficients (double-array mfcc-count)]
                 (.get cepstrum coefficients)
-                [coefficients (frame-pitch acf) (aclone energies)]))
+                [coefficients
+                 (frame-pitch acf)
+                 (log-mel! (double-array image-mels) image-filterbank spectrum)]))
             (frame-starts frame-size frame-step (alength xs))))))
 
 (defn columns
@@ -349,15 +359,15 @@
                  (range n)))))
 
 (def image-frames
-  "Frames in a log-mel image: 3 s."
-  300)
+  "Frames in an image, every second."
+  150)
 
 (defn middle-frames
   "Middle 3 seconds, edge frames repeated."
   [frames]
   (let [n (count frames)
-        start (quot (- n image-frames) 2)]
-    (mapv #(get frames (max 0 (min (dec n) (+ start %))) (double-array mel-count))
+        start (quot (- n (* 2 image-frames)) 2)]
+    (mapv #(get frames (max 0 (min (dec n) (+ start (* 2 %)))) (double-array image-mels))
           (range image-frames))))
 
 (defn features
