@@ -1,8 +1,8 @@
 (ns speech-emotion.network-test
   (:require [midje.sweet :refer :all]
             [speech-emotion.network :refer :all])
-  (:import (org.bytedeco.pytorch Adam AdamOptions Conv2dImpl
-                                 BatchNorm2dImpl BatchNormOptions)
+  (:import (org.bytedeco.pytorch Conv2dImpl BatchNorm2dImpl
+                                 BatchNormOptions)
            (org.bytedeco.javacpp LongPointer)))
 
 (def x [[-1.0 -1.0] [1.0 1.0]])
@@ -43,10 +43,26 @@
        (map #(.numel %) (batches 5 2))           => [2 2 1]
        (sort (mapcat tensor->vec (batches 5 2))) => [0 1 2 3 4])
 
+(facts "about training-loss"
+       (let [loss-with (fn [network]
+                         (.item_float (training-loss (assoc network :layers identity)
+                                                     (float-tensor [[10.0 0.0]])
+                                                     (long-tensor [0]))))]
+         (loss-with {})               => (roughly 0.0 1e-3)
+         (loss-with {:smoothing 0.1}) => (roughly 0.5 1e-3)))
+
+(facts "about make-optimizer"
+       (let [last-loss (fn [weight-decay]
+                         (set-seed! 1)
+                         (peek (train! (assoc (make-network 2 8 2) :weight-decay weight-decay)
+                                       (float-tensor x) (long-tensor [0 1]) 200 0.05)))]
+         (last-loss 0.0)  => (roughly 0.0 0.05)
+         (last-loss 10.0) => #(> % 0.2)))
+
 (facts "about step!"
-       (let [network (make-network 2 4 2)
-             optimizer (Adam. (.parameters (:module network)) (AdamOptions. 0.05))
-             before (loss network (float-tensor x) (long-tensor [0 1]))]
+       (let [network (assoc (make-network 2 4 2) :smoothing 0.5)
+             optimizer (make-optimizer network 0.05)
+             before (.item_float (training-loss network (float-tensor x) (long-tensor [0 1])))]
          (step! network optimizer (float-tensor x) (long-tensor [0 1]) nil) => (roughly before 1e-5)
          (step! network optimizer (float-tensor x) (long-tensor [0 1]) (long-tensor [1])) => pos?))
 

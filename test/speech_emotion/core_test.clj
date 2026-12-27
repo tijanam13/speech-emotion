@@ -97,7 +97,10 @@
        (with-redefs [model :mlp] (:batch-size (new-network 42 3)) => nil)
        (with-redefs [model :cnn] (:batch-size (new-network 42 7800)) => 32)
        (with-redefs [model :cnn augmentation false] (:augment (new-network 42 7800)) => nil)
-       (with-redefs [model :cnn augmentation true] (fn? (:augment (new-network 42 7800))) => true))
+       (with-redefs [model :cnn augmentation true] (fn? (:augment (new-network 42 7800))) => true)
+       (with-redefs [model :mlp smoothing 0.1 weight-decay 0.5]
+         (select-keys (new-network 42 3) [:smoothing :weight-decay])
+         => {:smoothing 0.1 :weight-decay 0.5}))
 
 (facts "about prepare"
        (with-redefs [model :mlp]

@@ -1,35 +1,31 @@
 (ns speech-emotion.grid-search
-  "Grid search over CNN settings."
+  "Grid search over network settings."
   (:require [speech-emotion.core :as core]))
 
 (def experiments
-  "CNN without and with augmentation."
-  (for [augmentation [false true]]
-    {#'core/augmentation  augmentation
-     #'core/learning-rate 0.001
-     #'core/max-epochs    40}))
+  "Label smoothing and weight decay."
+  (map (partial zipmap [#'core/model #'core/learning-rate #'core/max-epochs
+                        #'core/seeds #'core/smoothing #'core/weight-decay])
+       [[:mlp 0.01 100 [42 7 2026] 0.0 0.0]
+        [:mlp 0.01 100 [42 7 2026] 0.0 1.0]
+        [:mlp 0.01 100 [42 7 2026] 0.1 0.0]
+        [:mlp 0.01 100 [42 7 2026] 0.1 1.0]
+        [:cnn 0.001 40 [42] 0.1 0.5]]))
 
 (defn try-settings
   "Runs one experiment, nil if it fails."
-  [folder seeds settings]
-  (println "\n=== Settings:" settings "seeds:" seeds)
+  [folder settings]
+  (println "\n=== Settings:" settings)
   (System/gc)
   (try
-    (with-redefs-fn (assoc settings #'core/model :cnn #'core/seeds seeds)
-      #(core/run folder))
+    (with-redefs-fn settings #(core/run folder))
     (catch Exception e
       (println "Failed:" (ex-message e)))))
 
-(defn best-settings
-  "Settings with the highest cross-validation accuracy."
-  [settings results]
-  (first (apply max-key #(:cv-accuracy (second %) 0.0) (map vector settings results))))
-
 (defn -main
   [folder]
-  (let [results (mapv #(try-settings folder [42] %) experiments)
-        best (best-settings experiments results)]
-    (println "\n=== Best with one seed:" best)
-    (try-settings folder [42 7 2026] best)
-    (println "=== Grid search finished"))
+  (let [results (mapv #(try-settings folder %) experiments)]
+    (println "\n=== Grid search finished")
+    (doseq [result results]
+      (println (select-keys result [:model :smoothing :weight-decay :cv-accuracy]))))
   (shutdown-agents))

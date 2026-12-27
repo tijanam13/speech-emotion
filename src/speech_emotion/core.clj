@@ -89,6 +89,14 @@
   "Change training images in each step?"
   false)
 
+(def smoothing
+  "Label share given to all emotions."
+  0.0)
+
+(def weight-decay
+  "How strongly weights shrink in training."
+  0.0)
+
 (defn input-rows
   "Log-mel frames, or one feature vector."
   [recording]
@@ -130,11 +138,13 @@
   [seed inputs]
   (network/set-seed! seed)
   (let [outputs (count analysis/emotion-order)]
-    (if (= model :cnn)
-      (cond-> (network/make-cnn analysis/image-frames analysis/image-mels outputs)
-              augmentation (assoc :augment (partial network/augment analysis/image-frames
-                                                    analysis/image-mels)))
-      (network/make-network inputs hidden outputs))))
+    (assoc (if (= model :cnn)
+             (cond-> (network/make-cnn analysis/image-frames analysis/image-mels outputs)
+                     augmentation (assoc :augment (partial network/augment analysis/image-frames
+                                                           analysis/image-mels)))
+             (network/make-network inputs hidden outputs))
+      :smoothing smoothing
+      :weight-decay weight-decay)))
 
 (defn timed
   "Result and duration in ms."
@@ -241,6 +251,8 @@
                      :hidden (if (= model :cnn) network/channels hidden)
                      :max-epochs max-epochs
                      :augmentation augmentation
+                     :smoothing smoothing
+                     :weight-decay weight-decay
                      :learning-rate learning-rate
                      :seeds seeds
                      :extract-ms extract-ms

@@ -3,7 +3,8 @@
   (:import (org.bytedeco.javacpp LongPointer PointerScope)
            (org.bytedeco.pytorch AbstractTensor Module LinearImpl Conv2dImpl
                                  BatchNorm2dImpl BatchNormOptions DropoutImpl
-                                 Adam AdamOptions LongOptional NoGradGuard)
+                                 AdamW AdamWOptions CrossEntropyLossOptions
+                                 LongOptional NoGradGuard)
            (org.bytedeco.pytorch.global torch)))
 
 (defn set-seed!
@@ -100,6 +101,20 @@
       (mapv #(.narrow order 0 % (min size (- n %))) (range 0 n size)))
     [nil]))
 
+(defn training-loss
+  "Cross-entropy with softened labels."
+  [network x y]
+  (let [options (CrossEntropyLossOptions.)]
+    (.put (.label_smoothing options) (double (:smoothing network 0.0)))
+    (torch/cross_entropy ((:layers network) x) y options)))
+
+(defn make-optimizer
+  "Adam with optional weight decay."
+  [network learning-rate]
+  (let [options (AdamWOptions. (double learning-rate))]
+    (.put (.weight_decay options) (double (:weight-decay network 0.0)))
+    (AdamW. (.parameters (:module network)) options)))
+
 (defn step!
   "One Adam step, returns its loss."
   [network optimizer x y batch]
@@ -107,7 +122,7 @@
   (with-open [_ (PointerScope.)]
     (let [rows #(if batch (.index_select % 0 batch) %)
           change (or (:augment network) identity)
-          loss (torch/nll_loss (forward network (change (rows x))) (rows y))]
+          loss (training-loss network (change (rows x)) (rows y))]
       (.zero_grad optimizer)
       (.backward loss)
       (.step optimizer)
@@ -118,8 +133,7 @@
   ([network x y epochs learning-rate]
    (train! network x y epochs learning-rate identity))
   ([network x y epochs learning-rate report]
-   (let [optimizer (Adam. (.parameters (:module network))
-                          (AdamOptions. learning-rate))]
+   (let [optimizer (make-optimizer network learning-rate)]
      (mapv (fn [_]
              (let [losses (mapv #(step! network optimizer x y %)
                                 (batches (.size x 0) (:batch-size network)))]
