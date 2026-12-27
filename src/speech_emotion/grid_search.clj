@@ -3,14 +3,16 @@
   (:require [speech-emotion.core :as core]))
 
 (def experiments
-  "Label smoothing and weight decay."
-  (map (partial zipmap [#'core/model #'core/learning-rate #'core/max-epochs
-                        #'core/seeds #'core/smoothing #'core/weight-decay])
-       [[:mlp 0.01 100 [42 7 2026] 0.0 0.0]
-        [:mlp 0.01 100 [42 7 2026] 0.0 1.0]
-        [:mlp 0.01 100 [42 7 2026] 0.1 0.0]
-        [:mlp 0.01 100 [42 7 2026] 0.1 1.0]
-        [:cnn 0.001 40 [42] 0.1 0.5]]))
+  "Hidden layer sizes and weight decay."
+  (for [hidden [8 16 32 64 128 256]
+        weight-decay [0.0 1.0]]
+    {#'core/model         :mlp
+     #'core/learning-rate 0.01
+     #'core/max-epochs    100
+     #'core/seeds         [42 7 2026]
+     #'core/smoothing     0.1
+     #'core/hidden        hidden
+     #'core/weight-decay  weight-decay}))
 
 (defn try-settings
   "Runs one experiment, nil if it fails."
@@ -27,5 +29,5 @@
   (let [results (mapv #(try-settings folder %) experiments)]
     (println "\n=== Grid search finished")
     (doseq [result results]
-      (println (select-keys result [:model :smoothing :weight-decay :cv-accuracy]))))
+      (println (select-keys result [:model :hidden :smoothing :weight-decay :cv-accuracy]))))
   (shutdown-agents))

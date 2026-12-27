@@ -4,8 +4,8 @@
             [speech-emotion.grid-search :refer :all]))
 
 (facts "about experiments"
-       (count (distinct experiments))                     => 5
-       (frequencies (map #(% #'core/model) experiments)) => {:mlp 4 :cnn 1})
+       (count (distinct experiments))                  => 12
+       (distinct (map #(% #'core/hidden) experiments)) => [8 16 32 64 128 256])
 
 (facts "about try-settings"
        (with-redefs [core/run (fn [folder] [folder core/model core/smoothing])]
