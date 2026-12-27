@@ -53,6 +53,32 @@
      :gender     (gender actor)
      :speech?    (= vocal "01")}))
 
+(def crema-emotions
+  "Emotion codes in CREMA-D names."
+  {"ANG" :angry
+   "DIS" :disgust
+   "FEA" :fearful
+   "HAP" :happy
+   "NEU" :neutral
+   "SAD" :sad})
+
+(def bad-clips
+  "CREMA-D clips: two emotions or silent."
+  #{"1006_TIE_HAP_XX.wav" "1006_TIE_NEU_XX.wav"
+    "1013_WSI_DIS_XX.wav" "1013_WSI_SAD_XX.wav"
+    "1017_IWW_ANG_XX.wav" "1017_IWW_FEA_XX.wav"
+    "1076_MTI_SAD_XX.wav"})
+
+(defn parse-crema-name
+  "Labels from a CREMA-D file name."
+  [file-name]
+  (let [[actor sentence emotion level] (str/split file-name #"[_.]")]
+    {:emotion  (crema-emotions emotion)
+     :actor    (Integer/parseInt actor)
+     :sentence sentence
+     :level    level
+     :usable?  (not (contains? bad-clips file-name))}))
+
 (defn actor-group
   "Train, validation or test, by actor."
   [recording]
@@ -267,7 +293,7 @@
     (fftw3/fftw_plan_r2r_1d (int mel-count) in out (int fftw3/FFTW_REDFT10) flags)))
 
 (defn spectral-frames
-  "MFCCs and pitch of each frame."
+  "MFCCs, pitch, log-mel per frame."
   [^doubles xs]
   (with-open [in (doto (DoublePointer. (long fft-size)) (.put (double-array fft-size)))
               out (DoublePointer. (long (+ fft-size 2)))
@@ -291,7 +317,7 @@
               (fftw3/fftw_execute_r2r dct-plan mel cepstrum)
               (let [coefficients (double-array mfcc-count)]
                 (.get cepstrum coefficients)
-                [coefficients (frame-pitch acf)]))
+                [coefficients (frame-pitch acf) (aclone energies)]))
             (frame-starts frame-size frame-step (alength xs))))))
 
 (defn columns
@@ -322,6 +348,18 @@
                                                       (quot (* (inc %) size) n))))
                  (range n)))))
 
+(def image-frames
+  "Frames in a log-mel image: 3 s."
+  300)
+
+(defn middle-frames
+  "Middle 3 seconds, edge frames repeated."
+  [frames]
+  (let [n (count frames)
+        start (quot (- n image-frames) 2)]
+    (mapv #(get frames (max 0 (min (dec n) (+ start %))) (double-array mel-count))
+          (range image-frames))))
+
 (defn features
   "Loudness, zcr, their change, and MFCC statistics."
   [^doubles xs]
@@ -339,6 +377,7 @@
      :mfcc-mean    (:mean cepstra)
      :mfcc-std     (:std cepstra)
      :mfcc-parts   (part-means mfcc-count part-count frames)
+     :log-mel      (middle-frames (mapv peek spectral))
      :pitch-mean   (if (seq voiced) (average voiced) 0.0)
      :pitch-std    (if (seq voiced) (std-dev voiced) 0.0)}))
 

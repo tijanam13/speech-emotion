@@ -24,6 +24,13 @@
        (:gender (parse-file-name "03-01-01-01-01-01-01.wav")) => :male
        (:speech? (parse-file-name "03-02-01-01-01-01-01.wav")) => false)
 
+(facts "about parse-crema-name"
+       (parse-crema-name "1001_DFA_ANG_XX.wav") => {:emotion :angry :actor 1001 :sentence "DFA"
+                                                    :level "XX" :usable? true}
+       (map #(:emotion (parse-crema-name (str "1091_IEO_" % "_LO.wav")))
+            ["DIS" "FEA" "HAP" "NEU" "SAD"])    => [:disgust :fearful :happy :neutral :sad]
+       (:usable? (parse-crema-name "1006_TIE_HAP_XX.wav")) => false)
+
 (facts "about actor-group"
        (actor-group {:actor 23}) => :test
        (actor-group {:actor 21}) => :validation
@@ -112,6 +119,9 @@
          (first coefficients)                    => (roughly -1197.344 0.001)
          (second coefficients)                   => (roughly 0.0 1e-6)
          (second (first silence))                => 0.0
+         (map count (map peek silence))          => [26 26 26]
+         (first (peek (first silence)))          => (roughly (Math/log 1e-10))
+         (identical? (peek (first silence)) (peek (second silence))) => false
          (second (first (spectral-frames tone))) => (roughly 200.0 3.0)
          (first (ffirst (spectral-frames tone))) => (roughly -185.473 0.001))
        (spectral-frames (double-array 4)) => [])
@@ -129,8 +139,18 @@
        (part-means 2 3 (mapv double-array [[1 2] [3 4] [5 6]])) => [1.0 2.0 3.0 4.0 5.0 6.0]
        (part-means 1 2 [])                                   => [0.0 0.0])
 
+(facts "about middle-frames"
+       (let [long-frames (middle-frames (vec (range 304)))
+             short-frames (middle-frames [:a :b])]
+         (count long-frames)                         => 300
+         [(first long-frames) (peek long-frames)]    => [2 301]
+         (count short-frames)                        => 300
+         [(first short-frames) (peek short-frames)]  => [:a :b]
+         (map vec (distinct (map vec (middle-frames [])))) => [(repeat 26 0.0)]))
+
 (facts "about features"
-       (features (double-array [0.5 -0.5 0.5 -0.5]))
+       (count (:log-mel (features (double-array 4)))) => 300
+       (dissoc (features (double-array [0.5 -0.5 0.5 -0.5])) :log-mel)
        => {:loudness 0.5 :zcr 1.0 :loudness-std 0.0 :zcr-std 0.0 :peak 0.5
            :mfcc-mean (vec (repeat 13 0.0)) :mfcc-std (vec (repeat 13 0.0))
            :mfcc-parts (vec (repeat 39 0.0))

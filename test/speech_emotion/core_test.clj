@@ -63,40 +63,79 @@
        (best-epoch [3.0 1.0 2.0]) => 2)
 
 (facts "about with-vectors"
-       (let [recording (fn [actor x]
-                         {:actor actor :loudness x :zcr x :loudness-std x :zcr-std x :peak x
-                          :mfcc-mean [x] :mfcc-std [x]
-                          :pitch-mean x :pitch-std x :mfcc-parts [x]})
-             recordings [(recording 1 0.0) (recording 2 10.0)
-                         (recording 1 2.0) (recording 2 12.0)]
-             firsts (fn [] (map (comp first :vector) (with-vectors recordings)))]
-         (with-redefs [speaker-normalization true] (firsts))  => [-1.0 -1.0 1.0 1.0]
-         (with-redefs [speaker-normalization false] (firsts)) => [0.0 10.0 2.0 12.0]))
+       (with-redefs [model :mlp]
+         (let [recording (fn [actor x]
+                           {:actor actor :loudness x :zcr x :loudness-std x :zcr-std x :peak x
+                            :mfcc-mean [x] :mfcc-std [x]
+                            :pitch-mean x :pitch-std x :mfcc-parts [x]})
+               recordings [(recording 1 0.0) (recording 2 10.0)
+                           (recording 1 2.0) (recording 2 12.0)]
+               firsts (fn [] (map (comp first :vector) (with-vectors recordings)))]
+           (with-redefs [speaker-normalization true] (firsts))  => [-1.0 -1.0 1.0 1.0]
+           (with-redefs [speaker-normalization false] (firsts)) => [0.0 10.0 2.0 12.0])))
+
+(facts "about input-rows"
+       (with-redefs [model :cnn]
+         (input-rows {:log-mel [[1.0] [2.0]]}) => [[1.0] [2.0]])
+       (with-redefs [model :mlp
+                     speech-emotion.analysis/feature-keys [:zcr :mfcc-mean]]
+         (input-rows {:zcr 1.0 :mfcc-mean [2.0]}) => [[1.0 2.0]]))
+
+(facts "about with-vectors for the CNN"
+       (let [recordings [{:actor 1 :log-mel [[0.0 5.0] [2.0 5.0]]}
+                         {:actor 1 :log-mel [[4.0 5.0] [6.0 9.0]]}
+                         {:actor 2 :log-mel [[7.0 1.0] [9.0 3.0]]}]]
+         (with-redefs [model :cnn speaker-normalization true]
+           (let [vectors (mapv (comp vec :vector) (with-vectors recordings))]
+             (peek vectors)                             => [-1.0 -1.0 1.0 1.0]
+             (reduce + (take-nth 2 (flatten (pop vectors)))) => (roughly 0.0 1e-9))
+           (keys (first (with-vectors recordings)))     => [:actor :vector])
+         (with-redefs [model :cnn speaker-normalization false]
+           (vec (:vector (first (with-vectors recordings)))) => [0.0 5.0 2.0 5.0])))
+
+(facts "about new-network"
+       (with-redefs [model :mlp] (:batch-size (new-network 42 3)) => nil)
+       (with-redefs [model :cnn] (:batch-size (new-network 42 7800)) => 32)
+       (with-redefs [model :cnn augmentation false] (:augment (new-network 42 7800)) => nil)
+       (with-redefs [model :cnn augmentation true] (fn? (:augment (new-network 42 7800))) => true))
 
 (facts "about prepare"
-       (let [groups (prepare {:train [{:emotion :sad :vector [0.0]} {:emotion :angry :vector [2.0]}]
-                              :test  [{:emotion :calm :vector [5.0]}]})]
-         (.item_float (.sum (:x (:train groups)))) => 0.0
-         (.item_float (.sum (:x (:test groups))))  => 4.0
-         (network/tensor->vec (:y (:train groups)))        => [3 4]
-         (:recordings (:test groups))              => [{:emotion :calm :vector [5.0]}]))
+       (with-redefs [model :mlp]
+         (let [groups (prepare {:train [{:emotion :sad :vector [0.0]} {:emotion :angry :vector [2.0]}]
+                                :test  [{:emotion :calm :vector [5.0]}]})]
+           (.item_float (.sum (:x (:train groups)))) => 0.0
+           (.item_float (.sum (:x (:test groups))))  => 4.0
+           (network/tensor->vec (:y (:train groups)))        => [3 4]
+           (:recordings (:test groups))              => [{:emotion :calm :vector [5.0]}])))
+
+(facts "about prepare for the CNN"
+       (with-redefs [model :cnn]
+         (let [groups (prepare {:train [{:emotion :sad :vector (double-array [1.0 2.0])}]})]
+           (.item_float (.sum (:x (:train groups)))) => 3.0)))
 
 (facts "about network-results"
-       (let [train [{:emotion :sad :vector [0.0 0.0]}
-                    {:emotion :angry :vector [1.0 1.0]}]
-             results (network-results 42 (prepare {:train train :validation train :test train}))]
-         (:seed results)                        => 42
-         (pos? (:best-epoch results))           => true
-         (map :predicted (:validation results)) => [:sad :angry]
-         (map :predicted (:test results))       => [:sad :angry]))
+       (with-redefs [model :mlp max-epochs 500 learning-rate 0.01]
+         (let [train [{:emotion :sad :vector [0.0 0.0]}
+                      {:emotion :angry :vector [1.0 1.0]}]
+               results (network-results 42 (prepare {:train train :validation train :test train}))]
+           (:seed results)                        => 42
+           (pos? (:best-epoch results))           => true
+           (map :predicted (:validation results)) => [:sad :angry]
+           (map :predicted (:test results))       => [:sad :angry])))
 
-(facts "about network-results retraining"
-       (let [calls (atom [])
+(facts "about network-results keeping the best epoch"
+       (let [seed (atom nil)
+             losses (atom [3.0 1.0 2.0])
              rows [{:emotion :sad :vector [0.0]} {:emotion :angry :vector [1.0]}]]
-         (with-redefs [network/set-seed! (fn [seed] (swap! calls conj seed))
-                       network/train! (fn [& args] (swap! calls conj (nth args 3)) [3.0 1.0 2.0])]
-           (:best-epoch (network-results 42 (prepare {:train rows :validation rows :test rows}))) => 2
-           @calls => [42 max-epochs 42 2])))
+         (with-redefs [model :mlp
+                       network/set-seed! (partial reset! seed)
+                       network/train! (fn [_ _ _ _ _ report] (mapv report (range 3)))
+                       network/loss (fn [& _] (ffirst (swap-vals! losses rest)))
+                       network/predict (fn [& _] (repeat 2 (count @losses)))]
+           (let [results (network-results 42 (prepare {:train rows :validation rows :test rows}))]
+             @seed                            => 42
+             (:best-epoch results)            => 2
+             (map :predicted (:test results)) => [:calm :calm]))))
 
 (facts "about folds"
        (count folds)  => 11
@@ -104,12 +143,13 @@
        (last folds)   => [21 22])
 
 (facts "about cross-validate"
-       (let [recordings (mapcat #(vector {:actor % :emotion :sad :vector [0.0]}
-                                         {:actor % :emotion :angry :vector [1.0]})
-                                [1 2 3])
-             results (cross-validate [[1] [2] [3]] :actor recordings)]
-         (map accuracy results) => (repeat 9 1.0)
-         (map #(set (map :actor %)) results) => [#{1} #{1} #{1} #{2} #{2} #{2} #{3} #{3} #{3}]))
+       (with-redefs [model :mlp max-epochs 500 learning-rate 0.01 seeds [42 7 2026]]
+         (let [recordings (mapcat #(vector {:actor % :emotion :sad :vector [0.0]}
+                                           {:actor % :emotion :angry :vector [1.0]})
+                                  [1 2 3])
+               results (cross-validate [[1] [2] [3]] :actor recordings)]
+           (map accuracy results) => (repeat 9 1.0)
+           (map #(set (map :actor %)) results) => [#{1} #{1} #{1} #{2} #{2} #{2} #{3} #{3} #{3}])))
 
 (facts "about mixed-folds"
        (let [mixed (mixed-folds 3 (map #(hash-map :actor %) (range 9)))]

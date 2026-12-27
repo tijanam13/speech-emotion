@@ -61,17 +61,21 @@
                    (println "Processed:" n "files"))))
     progress))
 
+(def model
+  "Network type: :mlp or :cnn."
+  :mlp)
+
 (def hidden
   "Neurons in the hidden layer."
   16)
 
 (def max-epochs
   "Upper limit for early stopping."
-  500)
+  (if (= model :cnn) 60 100))
 
 (def learning-rate
   "Adam learning rate."
-  0.01)
+  (if (= model :cnn) 0.001 0.01))
 
 (def seeds
   "Seeds tried for each setting."
@@ -81,15 +85,27 @@
   "Scale features within each actor?"
   true)
 
+(def augmentation
+  "Change training images in each step?"
+  false)
+
+(defn input-rows
+  "Log-mel frames, or one feature vector."
+  [recording]
+  (if (= model :cnn)
+    (:log-mel recording)
+    [(analysis/feature-vector recording)]))
+
 (defn with-vectors
-  "Recordings with their feature vectors."
+  "Recordings with their network inputs."
   [recordings]
-  (let [rs (mapv #(assoc % :vector (analysis/feature-vector %)) recordings)]
-    (if speaker-normalization
-      (let [stats (update-vals (group-by :actor rs)
-                               #(analysis/feature-stats (map :vector %)))]
-        (mapv #(update % :vector (partial analysis/normalize (stats (:actor %)))) rs))
-      rs)))
+  (let [rs (map #(assoc % :rows (input-rows %)) recordings)
+        stats (when speaker-normalization
+                (update-vals (group-by :actor rs) #(analysis/feature-stats (mapcat :rows %))))
+        scale (fn [r] (if stats
+                        (mapcat #(analysis/normalize (stats (:actor r)) %) (:rows r))
+                        (apply concat (:rows r))))]
+    (mapv #(-> % (assoc :vector (double-array (scale %))) (dissoc :rows :log-mel)) rs)))
 
 (defn best-epoch
   "Epoch with the lowest loss."
@@ -99,33 +115,54 @@
 (defn prepare
   "Tensors of each group, scaled like train."
   [groups]
-  (let [stats (analysis/feature-stats (map :vector (:train groups)))]
+  (let [scale (if (= model :cnn)
+                identity
+                (partial analysis/normalize
+                         (analysis/feature-stats (map :vector (:train groups)))))]
     (update-vals groups
                  (fn [rs]
                    {:recordings rs
-                    :x (network/float-tensor (map #(analysis/normalize stats (:vector %)) rs))
+                    :x (network/float-tensor (map (comp scale :vector) rs))
                     :y (network/long-tensor (map #(analysis/emotion-index (:emotion %)) rs))}))))
 
+(defn new-network
+  "Fresh network of the chosen model."
+  [seed inputs]
+  (network/set-seed! seed)
+  (let [outputs (count analysis/emotion-order)]
+    (if (= model :cnn)
+      (cond-> (network/make-cnn analysis/image-frames analysis/mel-count outputs)
+              augmentation (assoc :augment (partial network/augment analysis/image-frames
+                                                    analysis/mel-count)))
+      (network/make-network inputs hidden outputs))))
+
+(defn timed
+  "Result and duration in ms."
+  [f]
+  (let [start (System/nanoTime)
+        result (f)]
+    [result (quot (- (System/nanoTime) start) 1000000)]))
+
 (defn network-results
-  "Trains with early stopping, then predicts."
+  "Trains once, keeps best epoch's predictions."
   [seed {:keys [train validation test]}]
-  (let [new-net (fn []
-                  (network/set-seed! seed)
-                  (network/make-network (.size (:x train) 1) hidden (count analysis/emotion-order)))
-        probe (new-net)
-        epochs (best-epoch (network/train! probe (:x train) (:y train) max-epochs learning-rate
-                                           (fn [_] (network/loss probe (:x validation) (:y validation)))))
-        net (new-net)
-        results (fn [{:keys [recordings x]}]
+  (let [net (new-network seed (.size (:x train) 1))
+        [epochs ms] (timed #(network/train! net (:x train) (:y train) max-epochs learning-rate
+                                            (fn [_]
+                                              {:loss       (network/loss net (:x validation) (:y validation))
+                                               :validation (network/predict net (:x validation))
+                                               :test       (network/predict net (:x test))})))
+        best (best-epoch (mapv :loss epochs))
+        results (fn [group predictions]
                   (map (fn [r i] {:actual    (:emotion r)
                                   :predicted (analysis/index->emotion i)
                                   :actor     (:actor r)})
-                       recordings (network/predict net x)))]
-    (network/train! net (:x train) (:y train) epochs learning-rate)
+                       (:recordings group) predictions))]
+    (println "Seed" seed "best epoch" best "of" max-epochs "in" ms "ms")
     {:seed       seed
-     :best-epoch epochs
-     :validation (results validation)
-     :test       (results test)}))
+     :best-epoch best
+     :validation (results validation (:validation (epochs (dec best))))
+     :test       (results test (:test (epochs (dec best))))}))
 
 (def folds
   "Man and woman pairs for cross-validation."
@@ -153,13 +190,6 @@
                                         recordings))]
         seed seeds]
     (:test (network-results seed groups))))
-
-(defn timed
-  "Result and duration in ms."
-  [f]
-  (let [start (System/nanoTime)
-        result (f)]
-    [result (quot (- (System/nanoTime) start) 1000000)]))
 
 (defn save-results!
   "Appends one run to a results file."
@@ -207,7 +237,10 @@
                      :frame-size analysis/frame-size
                      :speaker-normalization speaker-normalization
                      :mixed-actors mixed-actors
-                     :hidden hidden
+                     :model model
+                     :hidden (if (= model :cnn) [16 32] hidden)
+                     :max-epochs max-epochs
+                     :augmentation augmentation
                      :learning-rate learning-rate
                      :seeds seeds
                      :extract-ms extract-ms
@@ -217,7 +250,8 @@
         (doseq [[k v] (sort-by key result)]
           (println (name k) v))
         (save-results! "results.edn" result)
-        (println "Results saved to results.edn")))))
+        (println "Results saved to results.edn")
+        result))))
 
 (defn -main
   [& args]
