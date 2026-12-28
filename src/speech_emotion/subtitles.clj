@@ -22,9 +22,8 @@
 (defn guess
   "Most probable emotion with its confidence."
   [probabilities]
-  (let [i (apply max-key probabilities (range (count probabilities)))]
-    {:emotion    (analysis/index->emotion i)
-     :confidence (probabilities i)}))
+  {:emotion    (analysis/best-emotion probabilities)
+   :confidence (apply max probabilities)})
 
 (defn cues
   "Each guess shown around its window's middle."

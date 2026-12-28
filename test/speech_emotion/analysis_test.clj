@@ -85,13 +85,15 @@
        (vec (hamming 3)) => (just [(roughly 0.08) (roughly 1.0) (roughly 0.08)]))
 
 (facts "about mel-filterbank"
-       (let [[a b] (mel-filterbank 2 16 16000)]
+       (let [[a b] (mel-filterbank 2 16 16000 8000)]
          (:start a)        => 0
          (vec (:weights a)) => (just [(roughly 1.0) (roughly 0.6667 0.001)
                                       (roughly 0.3333 0.001)])
          (count (:weights b)) => 8)
-       (count (mel-filterbank 26 2048 48000)) => 26
-       (every? #(pos? (count (:weights %))) (mel-filterbank 26 2048 48000)) => true)
+       (count (mel-filterbank 26 2048 48000 24000)) => 26
+       (every? #(pos? (count (:weights %))) (mel-filterbank 26 2048 48000 8000)) => true
+       (let [{:keys [start weights]} (peek (mel-filterbank 26 2048 48000 8000))]
+         (* (+ start (count weights)) (/ 48000 2048.0)) => (roughly 8000 24)))
 
 (facts "about log-mel!"
        (vec (log-mel! (double-array 2)
@@ -247,3 +249,6 @@
 
 (facts "about normalize"
        (normalize {:means [1.0 1.0] :stds [1.0 0.0]} [2.0 5.0]) => [1.0 0.0])
+
+(facts "about best-emotion"
+       (best-emotion [0.1 0.2 0.6 0.1]) => :happy)

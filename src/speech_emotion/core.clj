@@ -8,6 +8,8 @@
             [uncomplicate.clojure-sound.sampled
              :refer [audio-input-stream audio-format sample-rate
                      sample-size-bits big-endian?]])
+  (:import (java.nio ShortBuffer)
+           (org.bytedeco.javacv FFmpegFrameGrabber))
   (:gen-class))
 
 (defn wav-files
@@ -26,16 +28,47 @@
            :path (.getPath f)))
        (wav-files folder)))
 
+(defn copy-block
+  "Copy of FFmpeg's reused sound buffer."
+  ^shorts [^ShortBuffer buffer]
+  (let [block (short-array (.remaining buffer))]
+    (.get buffer block)
+    block))
+
+(defn join-blocks
+  "Sound blocks as samples between ±1."
+  [blocks]
+  (let [xs (double-array (reduce + (map count blocks)))]
+    (reduce (fn [^long offset ^shorts block]
+              (dotimes [i (alength block)]
+                (aset xs (+ offset i) (/ (aget block i) 32768.0)))
+              (+ offset (alength block)))
+            0
+            blocks)
+    xs))
+
+(defn media-samples
+  "Sound of any file, 48 kHz mono."
+  [^String path]
+  (with-open [grabber (doto (FFmpegFrameGrabber. path)
+                        (.setSampleRate 48000)
+                        (.setAudioChannels 1)
+                        (.start))]
+    (loop [blocks []]
+      (if-let [frame (.grabSamples grabber)]
+        (recur (conj blocks (copy-block (aget (.samples frame) 0))))
+        (join-blocks blocks)))))
+
 (defn load-samples
   "Samples of a 16-bit WAV file."
   [path]
   (with-open [stream (audio-input-stream (io/file path))]
     (let [fmt (audio-format stream)]
-      (when-not (and (= 16 (sample-size-bits fmt)) (== 48000 (sample-rate fmt)))
-        (throw (ex-info "Only 16-bit 48 kHz WAV files are supported" {:path path})))
-      (analysis/samples-from-bytes (.readAllBytes stream)
-                                   (channels fmt)
-                                   (big-endian? fmt)))))
+      (if (and (= 16 (sample-size-bits fmt)) (== 48000 (sample-rate fmt)))
+        (analysis/samples-from-bytes (.readAllBytes stream)
+                                     (channels fmt)
+                                     (big-endian? fmt))
+        (media-samples path)))))
 
 (defn extract-features
   "Emotion and features of one recording."
@@ -67,7 +100,7 @@
 
 (def hidden
   "Neurons in the hidden layer."
-  16)
+  64)
 
 (def max-epochs
   "Upper limit for early stopping."
@@ -91,11 +124,11 @@
 
 (def smoothing
   "Label share given to all emotions."
-  0.0)
+  0.1)
 
 (def weight-decay
   "How strongly weights shrink in training."
-  0.0)
+  (if (= model :cnn) 0.5 1.0))
 
 (defn input-rows
   "Log-mel frames, or one feature vector."
@@ -112,8 +145,9 @@
                 (update-vals (group-by :actor rs) #(analysis/feature-stats (mapcat :rows %))))
         scale (fn [r] (if stats
                         (mapcat #(analysis/normalize (stats (:actor r)) %) (:rows r))
-                        (apply concat (:rows r))))]
-    (mapv #(-> % (assoc :vector (double-array (scale %))) (dissoc :rows :log-mel)) rs)))
+                        (apply concat (:rows r))))
+        numbers (if (= model :cnn) float-array double-array)]
+    (mapv #(-> % (assoc :vector (numbers (scale %))) (dissoc :rows :log-mel)) rs)))
 
 (defn best-epoch
   "Epoch with the lowest loss."
@@ -157,22 +191,26 @@
   "Trains once, keeps best epoch's predictions."
   [seed {:keys [train validation test]}]
   (let [net (new-network seed (.size (:x train) 1))
-        [epochs ms] (timed #(network/train! net (:x train) (:y train) max-epochs learning-rate
-                                            (fn [_]
-                                              {:loss       (network/loss net (:x validation) (:y validation))
-                                               :validation (network/predict net (:x validation))
-                                               :test       (network/predict net (:x test))})))
+        evaluate (fn [_]
+                   {:loss       (network/loss net (:x validation) (:y validation))
+                    :validation (network/probabilities net (:x validation))
+                    :test       (network/probabilities net (:x test))})
+        [epochs ms] (timed #(network/train! net (:x train) (:y train)
+                                            max-epochs learning-rate evaluate))
         best (best-epoch (mapv :loss epochs))
+        kept (epochs (dec best))
         results (fn [group predictions]
-                  (map (fn [r i] {:actual    (:emotion r)
-                                  :predicted (analysis/index->emotion i)
-                                  :actor     (:actor r)})
+                  (map (fn [r p] {:actual        (:emotion r)
+                                  :predicted     (analysis/best-emotion p)
+                                  :probabilities p
+                                  :actor         (:actor r)
+                                  :path          (:path r)})
                        (:recordings group) predictions))]
     (println "Seed" seed "best epoch" best "of" max-epochs "in" ms "ms")
     {:seed       seed
      :best-epoch best
-     :validation (results validation (:validation (epochs (dec best))))
-     :test       (results test (:test (epochs (dec best))))}))
+     :validation (results validation (:validation kept))
+     :test       (results test (:test kept))}))
 
 (def folds
   "Man and woman pairs for cross-validation."
@@ -193,13 +231,22 @@
   "Test results of each fold."
   [folds fold-key recordings]
   (for [[test-fold stop-fold] (partition 2 1 (map set (concat folds (take 1 folds))))
-        :let [groups (prepare (group-by #(condp contains? (fold-key %)
+        :let [_ (System/gc)
+              groups (prepare (group-by #(condp contains? (fold-key %)
                                            test-fold :test
                                            stop-fold :validation
                                            :train)
                                         recordings))]
         seed seeds]
     (:test (network-results seed groups))))
+
+(defn validate
+  "Cross-validation with separate or mixed actors."
+  [recordings]
+  (if mixed-actors
+    (let [n (count folds)]
+      (cross-validate (map vector (range n)) :fold (mixed-folds n recordings)))
+    (cross-validate folds :actor recordings)))
 
 (defn save-results!
   "Appends one run to a results file."
@@ -237,10 +284,7 @@
             [runs train-ms] (timed #(let [groups (prepare split)]
                                       (mapv (fn [seed] (network-results seed groups)) seeds)))
             development (concat train validation)
-            [cv-results cv-ms] (timed #(vec (if mixed-actors
-                                              (cross-validate (map vector (range (count folds))) :fold
-                                                              (mixed-folds (count folds) development))
-                                              (cross-validate folds :actor development))))
+            [cv-results cv-ms] (timed #(vec (validate development)))
             result (assoc (report (analysis/evaluate train test) runs cv-results)
                      :date (str (java.time.LocalDate/now))
                      :features analysis/feature-keys

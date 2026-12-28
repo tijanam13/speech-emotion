@@ -7,13 +7,21 @@
 
 (def x [[-1.0 -1.0] [1.0 1.0]])
 
+(defn numbers
+  "Long tensor to a vector."
+  [tensor]
+  (mapv #(.item_long (.narrow tensor 0 % 1)) (range (.numel tensor))))
+
 (facts "about float-tensor"
        (let [t (float-tensor [[1 2 3] [4 5 6]])]
          [(.size t 0) (.size t 1)] => [2 3]
          (.item_float (.sum t))    => 21.0))
 
-(facts "about long-tensor and tensor->vec"
-       (tensor->vec (long-tensor [3 1 2])) => [3 1 2])
+(facts "about long-tensor"
+       (numbers (long-tensor [3 1 2])) => [3 1 2])
+
+(facts "about tensor->rows"
+       (tensor->rows (float-tensor [[1 2 3] [4 5 6]])) => [[1.0 2.0 3.0] [4.0 5.0 6.0]])
 
 (facts "about forward"
        (let [p (.exp (forward (make-network 2 4 3) (float-tensor [[1.0 2.0] [3.0 4.0]])))]
@@ -27,12 +35,14 @@
              maps (conv-block image block)]
          (map #(.size maps %) (range 4)) => [1 2 4 3]))
 
-(facts "about train! and predict"
+(facts "about train! and probabilities"
        (let [network (make-network 2 8 2)
              losses (train! network (float-tensor x) (long-tensor [0 1]) 200 0.05)]
          (count losses)                    => 200
          (< (last losses) (first losses))  => true
-         (predict network (float-tensor x)) => [0 1]))
+         (map #(reduce + %) (probabilities network (float-tensor x)))
+         => (just [(roughly 1.0 1e-5) (roughly 1.0 1e-5)])
+         (map #(> (first %) 0.5) (probabilities network (float-tensor x))) => [true false]))
 
 (facts "about train! with report"
        (train! (make-network 2 4 2) (float-tensor x) (long-tensor [0 1]) 3 0.05 (constantly :x))
@@ -41,7 +51,7 @@
 (facts "about batches"
        (batches 5 nil)                           => [nil]
        (map #(.numel %) (batches 5 2))           => [2 2 1]
-       (sort (mapcat tensor->vec (batches 5 2))) => [0 1 2 3 4])
+       (sort (mapcat numbers (batches 5 2))) => [0 1 2 3 4])
 
 (facts "about training-loss"
        (let [loss-with (fn [network]
@@ -85,7 +95,11 @@
              p (.exp (forward network images))]
          [(.size p 0) (.size p 1)]        => [2 2]
          (< (last losses) (first losses)) => true
-         (predict network images)         => [0 1]))
+         (map #(> (first %) 0.5) (probabilities network images)) => [true false]))
+
+(facts "about chunks"
+       (map #(.size % 0) (chunks (long-tensor (range 250)))) => [120 120 10]
+       (mapcat numbers (chunks (long-tensor (range 250))))   => (range 250))
 
 (facts "about loss"
        (let [network (make-network 2 8 2)
@@ -98,3 +112,11 @@
                       (set-seed! 7)
                       (train! (make-network 2 4 2) (float-tensor x) (long-tensor [0 1]) 5 0.05))]
          (losses) => (losses)))
+
+(facts "about loss and probabilities in chunks"
+       (let [network {:module (:module (make-network 1 1 1)) :layers identity}
+             rows (repeatedly 250 #(vector (rand) (rand)))
+             x (float-tensor rows)]
+         (count (probabilities network x)) => 250
+         (loss network x (long-tensor (repeat 250 0)))
+         => (roughly (/ (reduce + (map #(- (Math/log (first %))) (probabilities network x))) 250) 1e-4)))

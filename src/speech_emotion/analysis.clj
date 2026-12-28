@@ -198,8 +198,8 @@
 
 (defn mel-filterbank
   "Triangular filters, each a start bin and weights."
-  [filters n rate]
-  (let [top (hz->mel (/ rate 2.0))
+  [filters n rate top-hz]
+  (let [top (hz->mel top-hz)
         bin (fn [i] (long (Math/floor (double (/ (* (inc n) (mel->hz (/ (* top i) (inc filters))))
                                                  rate)))))]
     (mapv (fn [[lo mid hi]]
@@ -235,7 +235,7 @@
 
 (def filterbank
   "Mel filters for RAVDESS frames."
-  (mel-filterbank mel-count fft-size 48000))
+  (mel-filterbank mel-count fft-size 48000 24000))
 
 (def flags
   "FFTW planning flags."
@@ -298,7 +298,7 @@
 
 (def image-filterbank
   "Finer mel filters for the CNN."
-  (mel-filterbank image-mels fft-size 48000))
+  (mel-filterbank image-mels fft-size 48000 24000))
 
 (defn spectral-frames
   "MFCCs, pitch, log-mel per frame."
@@ -462,6 +462,11 @@
   "Number 0-7 to emotion."
   [index]
   (get emotion-order index))
+
+(defn best-emotion
+  "Most probable emotion."
+  [probabilities]
+  (index->emotion (apply max-key probabilities (range (count probabilities)))))
 
 (def feature-keys
   [:loudness :zcr :loudness-std :zcr-std :peak :mfcc-mean :mfcc-std

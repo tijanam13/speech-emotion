@@ -5,6 +5,7 @@
             [speech-emotion.core :refer :all]
             [speech-emotion.network :as network])
   (:import (java.io ByteArrayInputStream)
+           (java.nio ShortBuffer)
            (javax.sound.sampled AudioFileFormat$Type AudioFormat
                                 AudioInputStream AudioSystem)))
 
@@ -21,19 +22,32 @@
          (:actor recording)   => 1))
 
 (defn write-wav!
-  "Short silent WAV file, returns its path."
-  [rate bits]
+  "Silent mono WAV file, returns its path."
+  [rate bits samples]
   (let [file (java.io.File/createTempFile "sound" ".wav")
         fmt (AudioFormat. rate bits 1 true false)
-        bytes (ByteArrayInputStream. (byte-array 8))]
-    (AudioSystem/write (AudioInputStream. bytes fmt (quot 64 bits)) AudioFileFormat$Type/WAVE file)
+        bytes (ByteArrayInputStream. (byte-array (* samples (quot bits 8))))]
+    (AudioSystem/write (AudioInputStream. bytes fmt samples) AudioFileFormat$Type/WAVE file)
     (.getPath file)))
 
 (facts "about load-samples"
        (pos? (count (load-samples wav-path))) => true
-       (vec (load-samples (write-wav! 48000 16))) => [0.0 0.0 0.0 0.0]
-       (load-samples (write-wav! 16000 16)) => (throws clojure.lang.ExceptionInfo)
-       (load-samples (write-wav! 48000 24)) => (throws clojure.lang.ExceptionInfo))
+       (vec (load-samples (write-wav! 48000 16 4)))        => [0.0 0.0 0.0 0.0]
+       (count (load-samples (write-wav! 16000 16 16000))) => (roughly 48000 500)
+       (count (load-samples (write-wav! 48000 24 48000))) => (roughly 48000 500))
+
+(facts "about copy-block"
+       (let [buffer (ShortBuffer/wrap (short-array [1 2 3]))
+             block (copy-block buffer)]
+         (.put buffer 0 (short 9))
+         (vec block) => [1 2 3]))
+
+(facts "about join-blocks"
+       (vec (join-blocks [(short-array [16384 -32768]) (short-array [0])])) => [0.5 -1.0 0.0]
+       (vec (join-blocks []))                                               => [])
+
+(facts "about media-samples"
+       (= (vec (media-samples wav-path)) (vec (load-samples wav-path))) => true)
 
 (facts "about extract-features"
        (let [recording (extract-features {:emotion :angry :actor 1 :path wav-path})]
@@ -104,11 +118,12 @@
 
 (facts "about prepare"
        (with-redefs [model :mlp]
-         (let [groups (prepare {:train [{:emotion :sad :vector [0.0]} {:emotion :angry :vector [2.0]}]
+         (let [groups (prepare {:train [{:emotion :sad :vector [0.0]}
+                                        {:emotion :angry :vector [2.0]}]
                                 :test  [{:emotion :calm :vector [5.0]}]})]
            (.item_float (.sum (:x (:train groups)))) => 0.0
            (.item_float (.sum (:x (:test groups))))  => 4.0
-           (network/tensor->vec (:y (:train groups)))        => [3 4]
+           (map #(.item_long (.narrow (:y (:train groups)) 0 % 1)) [0 1]) => [3 4]
            (:recordings (:test groups))              => [{:emotion :calm :vector [5.0]}])))
 
 (facts "about prepare for the CNN"
@@ -129,16 +144,20 @@
 (facts "about network-results keeping the best epoch"
        (let [seed (atom nil)
              losses (atom [3.0 1.0 2.0])
-             rows [{:emotion :sad :vector [0.0]} {:emotion :angry :vector [1.0]}]]
+             rows [{:emotion :sad :vector [0.0] :path "a"}
+                   {:emotion :angry :vector [1.0] :path "b"}]]
          (with-redefs [model :mlp
                        network/set-seed! (partial reset! seed)
                        network/train! (fn [_ _ _ _ _ report] (mapv report (range 3)))
                        network/loss (fn [& _] (ffirst (swap-vals! losses rest)))
-                       network/predict (fn [& _] (repeat 2 (count @losses)))]
+                       network/probabilities
+                       (fn [& _] (repeat 2 (assoc [0.0 0.0 0.0] (count @losses) 1.0)))]
            (let [results (network-results 42 (prepare {:train rows :validation rows :test rows}))]
              @seed                            => 42
              (:best-epoch results)            => 2
-             (map :predicted (:test results)) => [:calm :calm]))))
+             (map :predicted (:test results)) => [:calm :calm]
+             (map :probabilities (:test results)) => [[0.0 1.0 0.0] [0.0 1.0 0.0]]
+             (map :path (:test results)) => ["a" "b"]))))
 
 (facts "about folds"
        (count folds)  => 11
@@ -153,6 +172,12 @@
                results (cross-validate [[1] [2] [3]] :actor recordings)]
            (map accuracy results) => (repeat 9 1.0)
            (map #(set (map :actor %)) results) => [#{1} #{1} #{1} #{2} #{2} #{2} #{3} #{3} #{3}])))
+
+(facts "about validate"
+       (with-redefs [cross-validate (fn [folds fold-key recordings] [(count folds) fold-key])
+                     mixed-folds (fn [_ recordings] recordings)]
+         (validate [])                                 => [11 :actor]
+         (with-redefs [mixed-actors true] (validate [])) => [11 :fold]))
 
 (facts "about mixed-folds"
        (let [mixed (mixed-folds 3 (map #(hash-map :actor %) (range 9)))]

@@ -4,7 +4,7 @@
            (org.bytedeco.pytorch AbstractTensor Module LinearImpl Conv2dImpl
                                  BatchNorm2dImpl BatchNormOptions DropoutImpl
                                  AdamW AdamWOptions CrossEntropyLossOptions
-                                 LongOptional NoGradGuard)
+                                 NoGradGuard)
            (org.bytedeco.pytorch.global torch)))
 
 (defn set-seed!
@@ -27,12 +27,12 @@
   (AbstractTensor/create (long-array numbers)
                          (long-array [(count numbers)])))
 
-(defn tensor->vec
-  "Long tensor to a vector."
+(defn tensor->rows
+  "Float tensor to rows of numbers."
   [tensor]
-  (let [values (long-array (.numel tensor))]
-    (.get (.data_ptr_long tensor) values)
-    (vec values)))
+  (let [values (float-array (.numel tensor))]
+    (.get (.data_ptr_float tensor) values)
+    (map vec (partition (.size tensor 1) values))))
 
 (defn make-network
   "Network with one hidden layer."
@@ -140,18 +140,29 @@
                (report (/ (reduce + losses) (count losses)))))
            (range epochs)))))
 
+(defn chunks
+  "Rows in pieces of 120, saves memory."
+  [x]
+  (let [n (.size x 0)]
+    (map #(.narrow x 0 % (min 120 (- n %))) (range 0 n 120))))
+
 (defn loss
   "Mean loss on rows with labels."
   [network x y]
   (.eval (:module network))
-  (with-open [_ (NoGradGuard.)
-              _ (PointerScope.)]
-    (.item_float (torch/nll_loss (forward network x) y))))
+  (/ (reduce + (map (fn [xs ys]
+                      (with-open [_ (NoGradGuard.)
+                                  _ (PointerScope.)]
+                        (* (.size xs 0) (.item_float (torch/nll_loss (forward network xs) ys)))))
+                    (chunks x) (chunks y)))
+     (.size x 0)))
 
-(defn predict
-  "Most probable emotion for each row."
+(defn probabilities
+  "Emotion probabilities for each row."
   [network x]
   (.eval (:module network))
-  (with-open [_ (NoGradGuard.)
-              _ (PointerScope.)]
-    (tensor->vec (.argmax (forward network x) (LongOptional. 1) false))))
+  (apply concat (mapv (fn [xs]
+                        (with-open [_ (NoGradGuard.)
+                                    _ (PointerScope.)]
+                          (tensor->rows (.exp (forward network xs)))))
+                      (chunks x))))
