@@ -8,7 +8,7 @@
   3)
 
 (def min-confidence
-  "Below this the emotion is unknown."
+  "Below this the emotion gets a ?."
   0.4)
 
 (defn windows
@@ -45,11 +45,58 @@
        (partition-by :emotion cues)))
 
 (defn label
-  "Emotion and percent, or a question mark."
-  [{:keys [emotion confidence]}]
-  (if (< confidence min-confidence)
-    "?"
-    (str (name emotion) " " (Math/round (* 100.0 confidence)) "%")))
+  "Emotion, ? if unsure, percent, any words."
+  [{:keys [emotion confidence words]}]
+  (let [unsure (when (< confidence min-confidence) "?")
+        text (str (name emotion) unsure " " (Math/round (* 100.0 confidence)) "%")]
+    (if words
+      (str "[" text "] " words)
+      text)))
+
+(defn wrap
+  "Text in lines of limited length."
+  [limit text]
+  (reduce (fn [lines word]
+            (let [longer (str (peek lines) " " word)]
+              (if (and (seq lines) (<= (count longer) limit))
+                (conj (pop lines) longer)
+                (conj lines word))))
+          []
+          (str/split text #" ")))
+
+(defn spoken?
+  "Which parts are louder than silence?"
+  [loudness]
+  (let [limit (* 0.1 (apply max loudness))]
+    (mapv #(> % limit) loudness)))
+
+(defn emotion-cues
+  "Joined cues, none where nobody speaks."
+  [seconds spoken probabilities]
+  (let [guesses (reductions (fn [[_ left] speech?]
+                              (if speech?
+                                [(guess (first left)) (rest left)]
+                                [{:emotion nil :confidence 0} left]))
+                            [nil probabilities]
+                            spoken)]
+    (filter :emotion (merge-cues (cues seconds (map first (rest guesses)))))))
+
+(def margin
+  "Seconds kept around a sentence."
+  1)
+
+(defn ranges
+  "Each sentence's sound, without its neighbours."
+  [seconds sentences]
+  (let [middles (map #(/ (+ (:end %1) (:start %2)) 2.0) sentences (rest sentences))]
+    (map (fn [{:keys [start end]} from to]
+           [(max from (- start margin)) (min to (+ end margin))])
+         sentences (cons 0 middles) (concat middles [seconds]))))
+
+(defn text-at
+  "Subtitle at a given second, or nil."
+  [cues second]
+  (some #(when (and (<= (:start %) second) (< second (:end %))) (label %)) cues))
 
 (defn timestamp
   "Seconds as SRT time: 00:01:02,500."
