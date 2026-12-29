@@ -1,5 +1,6 @@
 (ns speech-emotion.network
   "Neural networks with LibTorch."
+  (:require [clojure.string :as str])
   (:import (org.bytedeco.javacpp LongPointer PointerScope)
            (org.bytedeco.pytorch AbstractTensor Module LinearImpl Conv2dImpl
                                  BatchNorm2dImpl BatchNormOptions DropoutImpl
@@ -27,12 +28,17 @@
   (AbstractTensor/create (long-array numbers)
                          (long-array [(count numbers)])))
 
+(defn tensor->floats
+  "Copy of a float tensor's numbers."
+  ^floats [tensor]
+  (let [values (float-array (.numel tensor))]
+    (.get (.data_ptr_float tensor) values)
+    values))
+
 (defn tensor->rows
   "Float tensor to rows of numbers."
   [tensor]
-  (let [values (float-array (.numel tensor))]
-    (.get (.data_ptr_float tensor) values)
-    (map vec (partition (.size tensor 1) values))))
+  (map vec (partition (.size tensor 1) (tensor->floats tensor))))
 
 (defn make-network
   "Network with one hidden layer."
@@ -73,21 +79,6 @@
                          parts (torch/adaptive_avg_pool2d maps (long-array [3 1]))]
                      (.forward output (.forward dropout (.flatten parts 1 -1)))))}))
 
-(defn random-below
-  "Random whole number from LibTorch."
-  [n]
-  (.item_long (torch/randint (long n) (long-array [1]))))
-
-(defn augment
-  "Hides random parts of each image."
-  [height width x]
-  (let [images (.reshape x (long-array [-1 height width]))]
-    (doseq [i (range (.size images 0))
-            [dim size most] [[1 height 20] [2 width 10]]
-            :let [n (random-below (inc most))]]
-      (.zero_ (.narrow (.narrow images 0 i 1) dim (random-below (inc (- size n))) n)))
-    images))
-
 (defn forward
   "Log-probabilities of each emotion."
   [network x]
@@ -121,8 +112,7 @@
   (.train (:module network) true)
   (with-open [_ (PointerScope.)]
     (let [rows #(if batch (.index_select % 0 batch) %)
-          change (or (:augment network) identity)
-          loss (training-loss network (change (rows x)) (rows y))]
+          loss (training-loss network (rows x) (rows y))]
       (.zero_grad optimizer)
       (.backward loss)
       (.step optimizer)
@@ -166,3 +156,15 @@
                                     _ (PointerScope.)]
                           (tensor->rows (.exp (forward network xs)))))
                       (chunks x))))
+
+(defn weights
+  "Named weights and running averages."
+  [network]
+  (into {} (for [dict [(.named_parameters (:module network)) (.named_buffers (:module network))]
+                 i (range (.size dict))
+                 :let [item (.get dict i)
+                       weight-name (.getString (.key item))
+                       tensor (.value item)]
+                 :when (not (str/ends-with? weight-name "num_batches_tracked"))]
+             [weight-name {:shape  (mapv #(.size tensor %) (range (.dim tensor)))
+                           :values (tensor->floats tensor)}])))

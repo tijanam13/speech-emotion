@@ -34,11 +34,11 @@
 
 (defn extract
   "Network inputs up to 8 kHz, by actor."
-  [recordings]
+  [recordings & [scale]]
   (with-redefs [analysis/filterbank (filters-to-8k analysis/mel-count)
                 analysis/image-filterbank (filters-to-8k analysis/image-mels)]
     (let [progress (core/progress-counter)]
-      (vec (mapcat #(core/with-vectors (core/extract-all % progress))
+      (vec (mapcat #((or scale core/with-vectors) (core/extract-all % progress))
                    (vals (group-by :actor recordings)))))))
 
 (defn balance
@@ -52,8 +52,7 @@
   (with-redefs-fn settings
     #(->> (balance (extract recordings))
           (core/cross-validate joint-folds :actor)
-          (apply concat)
-          distinct
+          (mapcat (fn [results] (map first (vals (group-by :path results)))))
           vec)))
 
 (defn -main

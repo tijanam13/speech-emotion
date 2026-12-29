@@ -99,6 +99,11 @@
   [numbers]
   (/ (reduce + numbers) (count numbers)))
 
+(defn mean-row
+  "Average of each column."
+  [rows]
+  (apply mapv (comp average vector) rows))
+
 (defn std-dev
   "Standard deviation of numbers."
   [numbers]
@@ -224,8 +229,9 @@
     (aset out (int m)
           (Math/log (max 1e-10 (loop [j 0 acc 0.0]
                                  (if (< j (alength weights))
-                                   (recur (inc j) (+ acc (* (aget weights j)
-                                                            (aget spectrum (* 2 (+ (long start) j))))))
+                                   (recur (inc j)
+                                          (+ acc (* (aget weights j)
+                                                    (aget spectrum (* 2 (+ (long start) j))))))
                                    acc))))))
   out)
 
@@ -489,3 +495,16 @@
   [stats row]
   (mapv (fn [x m s] (if (zero? s) 0.0 (/ (- x m) s)))
         row (:means stats) (:stds stats)))
+
+(defn average-voice
+  "Mean of many voices' stats."
+  [voices]
+  {:means (mean-row (map :means voices))
+   :stds  (mean-row (map :stds voices))})
+
+(defn blend
+  "Voice from n sentences, mixed with the average."
+  [n weight voice average]
+  (let [share (/ n (double (+ n weight)))
+        mix #(+ (* share %1) (* (- 1.0 share) %2))]
+    (merge-with #(mapv mix %1 %2) voice average)))

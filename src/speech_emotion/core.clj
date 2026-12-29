@@ -3,6 +3,7 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [speech-emotion.analysis :as analysis]
+            [speech-emotion.compat]
             [speech-emotion.network :as network]
             [uncomplicate.clojure-sound.core :refer [channels]]
             [uncomplicate.clojure-sound.sampled
@@ -48,16 +49,18 @@
     xs))
 
 (defn media-samples
-  "Sound of any file, 48 kHz mono."
-  [^String path]
-  (with-open [grabber (doto (FFmpegFrameGrabber. path)
-                        (.setSampleRate 48000)
-                        (.setAudioChannels 1)
-                        (.start))]
-    (loop [blocks []]
-      (if-let [frame (.grabSamples grabber)]
-        (recur (conj blocks (copy-block (aget (.samples frame) 0))))
-        (join-blocks blocks)))))
+  "Mono sound of any file, 48 kHz by default."
+  ([path]
+   (media-samples path 48000))
+  ([^String path rate]
+   (with-open [grabber (doto (FFmpegFrameGrabber. path)
+                         (.setSampleRate rate)
+                         (.setAudioChannels 1)
+                         (.start))]
+     (loop [blocks []]
+       (if-let [frame (.grabSamples grabber)]
+         (recur (conj blocks (copy-block (aget (.samples frame) 0))))
+         (join-blocks blocks))))))
 
 (defn load-samples
   "Samples of a 16-bit WAV file."
@@ -73,7 +76,8 @@
 (defn extract-features
   "Emotion and features of one recording."
   [recording]
-  (merge recording (analysis/features (load-samples (:path recording)))))
+  (merge (dissoc recording :samples)
+         (analysis/features (or (:samples recording) (load-samples (:path recording))))))
 
 (defn extract-all
   "Features of all recordings, in parallel."
@@ -118,10 +122,6 @@
   "Scale features within each actor?"
   true)
 
-(def augmentation
-  "Change training images in each step?"
-  false)
-
 (def smoothing
   "Label share given to all emotions."
   0.1)
@@ -137,17 +137,34 @@
     (:log-mel recording)
     [(analysis/feature-vector recording)]))
 
+(defn with-rows
+  "Recordings with their unscaled inputs."
+  [recordings]
+  (map #(assoc % :rows (input-rows %)) recordings))
+
+(defn voices
+  "Mean and std of each actor's rows."
+  [recordings]
+  (update-vals (group-by :actor recordings) #(analysis/feature-stats (mapcat :rows %))))
+
+(defn scaled
+  "Recording with its input scaled by stats."
+  [recording stats]
+  (let [numbers (if (= model :cnn) float-array double-array)
+        scale (if stats (partial analysis/normalize stats) identity)]
+    (-> recording
+        (assoc :vector (numbers (mapcat scale (:rows recording))))
+        (dissoc :rows :log-mel))))
+
 (defn with-vectors
   "Recordings with their network inputs."
   [recordings]
-  (let [rs (map #(assoc % :rows (input-rows %)) recordings)
-        stats (when speaker-normalization
-                (update-vals (group-by :actor rs) #(analysis/feature-stats (mapcat :rows %))))
-        scale (fn [r] (if stats
-                        (mapcat #(analysis/normalize (stats (:actor r)) %) (:rows r))
-                        (apply concat (:rows r))))
-        numbers (if (= model :cnn) float-array double-array)]
-    (mapv #(-> % (assoc :vector (numbers (scale %))) (dissoc :rows :log-mel)) rs)))
+  (let [rs (with-rows recordings)
+        stats (if speaker-normalization (voices rs) {})]
+    (mapv (fn [r]
+            (let [voice (stats (:actor r))]
+              (assoc (scaled r voice) :voice voice)))
+          rs)))
 
 (defn best-epoch
   "Epoch with the lowest loss."
@@ -173,9 +190,7 @@
   (network/set-seed! seed)
   (let [outputs (count analysis/emotion-order)]
     (assoc (if (= model :cnn)
-             (cond-> (network/make-cnn analysis/image-frames analysis/image-mels outputs)
-                     augmentation (assoc :augment (partial network/augment analysis/image-frames
-                                                           analysis/image-mels)))
+             (network/make-cnn analysis/image-frames analysis/image-mels outputs)
              (network/make-network inputs hidden outputs))
       :smoothing smoothing
       :weight-decay weight-decay)))
@@ -220,23 +235,31 @@
   "Mix actors in cross-validation?"
   false)
 
+(defn shuffled
+  "Items in random order, always the same."
+  [items]
+  (let [xs (java.util.ArrayList. ^java.util.Collection items)]
+    (java.util.Collections/shuffle xs (java.util.Random. 42))
+    (vec xs)))
+
 (defn mixed-folds
   "Recordings in random folds, actors mixed."
   [fold-count recordings]
-  (let [shuffled (java.util.ArrayList. ^java.util.Collection recordings)]
-    (java.util.Collections/shuffle shuffled (java.util.Random. 42))
-    (map-indexed #(assoc %2 :fold (mod %1 fold-count)) shuffled)))
+  (map-indexed #(assoc %2 :fold (mod %1 fold-count)) (shuffled recordings)))
 
 (defn cross-validate
   "Test results of each fold."
-  [folds fold-key recordings]
+  [folds fold-key recordings & [only-tested]]
   (for [[test-fold stop-fold] (partition 2 1 (map set (concat folds (take 1 folds))))
         :let [_ (System/gc)
-              groups (prepare (group-by #(condp contains? (fold-key %)
-                                           test-fold :test
-                                           stop-fold :validation
-                                           :train)
-                                        recordings))]
+              extra (filter (comp test-fold fold-key) only-tested)
+              groups (-> (group-by #(condp contains? (fold-key %)
+                                      test-fold :test
+                                      stop-fold :validation
+                                      :train)
+                                   recordings)
+                         (update :test into extra)
+                         prepare)]
         seed seeds]
     (:test (network-results seed groups))))
 
@@ -294,7 +317,6 @@
                      :model model
                      :hidden (if (= model :cnn) network/channels hidden)
                      :max-epochs max-epochs
-                     :augmentation augmentation
                      :smoothing smoothing
                      :weight-decay weight-decay
                      :learning-rate learning-rate

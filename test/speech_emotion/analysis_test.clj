@@ -250,5 +250,18 @@
 (facts "about normalize"
        (normalize {:means [1.0 1.0] :stds [1.0 0.0]} [2.0 5.0]) => [1.0 0.0])
 
+(facts "about mean-row"
+       (mean-row [[1.0 2.0] [3.0 6.0]]) => [2.0 4.0])
+
 (facts "about best-emotion"
        (best-emotion [0.1 0.2 0.6 0.1]) => :happy)
+
+(facts "about average-voice"
+       (average-voice [{:means [2.0] :stds [3.0]} {:means [4.0] :stds [5.0]}])
+       => {:means [3.0] :stds [4.0]})
+
+(facts "about blend"
+       (let [voice {:means [8.0] :stds [0.0]}
+             average {:means [0.0] :stds [4.0]}]
+         (blend 4 0 voice average)  => voice
+         (blend 4 12 voice average) => {:means [2.0] :stds [3.0]}))

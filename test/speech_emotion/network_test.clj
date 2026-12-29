@@ -76,17 +76,6 @@
          (step! network optimizer (float-tensor x) (long-tensor [0 1]) nil) => (roughly before 1e-5)
          (step! network optimizer (float-tensor x) (long-tensor [0 1]) (long-tensor [1])) => pos?))
 
-(facts "about random-below"
-       (every? #(<= 0 % 4) (repeatedly 50 #(random-below 5))) => true)
-
-(facts "about augment"
-       (set-seed! 1)
-       (let [images (augment 40 12 (float-tensor (repeat 8 (repeat 480 1.0))))
-             sums (map #(.item_float (.sum (.narrow images 0 % 1))) (range 8))]
-         (map #(.size images %) (range 3)) => [8 40 12]
-         (every? #(<= 40.0 % 480.0) sums)  => true
-         (< 1 (count (distinct sums)))     => true))
-
 (facts "about make-cnn"
        (set-seed! 1)
        (let [network (make-cnn 60 50 2)
@@ -120,3 +109,8 @@
          (count (probabilities network x)) => 250
          (loss network x (long-tensor (repeat 250 0)))
          => (roughly (/ (reduce + (map #(- (Math/log (first %))) (probabilities network x))) 250) 1e-4)))
+
+(facts "about weights"
+       (update-vals (weights (make-network 2 3 4)) :shape)
+       => {"hidden.weight" [3 2] "hidden.bias" [3] "output.weight" [4 3] "output.bias" [4]}
+       (count (weights (make-cnn 48 48 2))) => 26)

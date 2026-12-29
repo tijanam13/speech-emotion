@@ -9,7 +9,6 @@
            (javax.sound.sampled AudioFileFormat$Type AudioFormat
                                 AudioInputStream AudioSystem)))
 
-;; one real RAVDESS recording, copied into test-data
 (def wav-path "test-data/03-01-05-01-01-01-01.wav")
 
 (facts "about wav-files"
@@ -47,7 +46,9 @@
        (vec (join-blocks []))                                               => [])
 
 (facts "about media-samples"
-       (= (vec (media-samples wav-path)) (vec (load-samples wav-path))) => true)
+       (= (vec (media-samples wav-path)) (vec (load-samples wav-path))) => true
+       (/ (count (load-samples wav-path)) (double (count (media-samples wav-path 16000))))
+       => (roughly 3 0.05))
 
 (facts "about extract-features"
        (let [recording (extract-features {:emotion :angry :actor 1 :path wav-path})]
@@ -57,6 +58,11 @@
          (:path recording)               => wav-path
          (count (:mfcc-parts recording)) => 39
          (pos? (:pitch-mean recording))  => true))
+
+(facts "about extract-features with ready samples"
+       (let [ready (extract-features {:samples (load-samples wav-path)})]
+         (:samples ready)    => nil
+         (:mfcc-mean ready)  => (:mfcc-mean (extract-features {:path wav-path}))))
 
 (facts "about extract-all"
        (let [progress (atom 0)
@@ -103,15 +109,13 @@
            (let [vectors (mapv (comp vec :vector) (with-vectors recordings))]
              (peek vectors)                             => [-1.0 -1.0 1.0 1.0]
              (reduce + (take-nth 2 (flatten (pop vectors)))) => (roughly 0.0 1e-9))
-           (keys (first (with-vectors recordings)))     => [:actor :vector])
+           (keys (first (with-vectors recordings)))     => [:actor :vector :voice])
          (with-redefs [model :cnn speaker-normalization false]
            (vec (:vector (first (with-vectors recordings)))) => [0.0 5.0 2.0 5.0])))
 
 (facts "about new-network"
        (with-redefs [model :mlp] (:batch-size (new-network 42 3)) => nil)
        (with-redefs [model :cnn] (:batch-size (new-network 42 7800)) => 32)
-       (with-redefs [model :cnn augmentation false] (:augment (new-network 42 7800)) => nil)
-       (with-redefs [model :cnn augmentation true] (fn? (:augment (new-network 42 7800))) => true)
        (with-redefs [model :mlp smoothing 0.1 weight-decay 0.5]
          (select-keys (new-network 42 3) [:smoothing :weight-decay])
          => {:smoothing 0.1 :weight-decay 0.5}))
@@ -171,7 +175,13 @@
                                   [1 2 3])
                results (cross-validate [[1] [2] [3]] :actor recordings)]
            (map accuracy results) => (repeat 9 1.0)
-           (map #(set (map :actor %)) results) => [#{1} #{1} #{1} #{2} #{2} #{2} #{3} #{3} #{3}])))
+           (map #(set (map :actor %)) results) => [#{1} #{1} #{1} #{2} #{2} #{2} #{3} #{3} #{3}]))
+       (with-redefs [prepare identity
+                     network-results (fn [_ groups] {:test (map :path (:test groups))})
+                     seeds [42]]
+         (cross-validate [[1] [2]] :actor [{:actor 1 :path "a"} {:actor 2 :path "b"}]
+                         [{:actor 2 :path "extra"}])
+         => [["a"] ["b" "extra"]]))
 
 (facts "about validate"
        (with-redefs [cross-validate (fn [folds fold-key recordings] [(count folds) fold-key])

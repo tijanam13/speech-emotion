@@ -30,3 +30,11 @@
          (accuracies [[(result "a" [0.9 0.1]) (result "a" [0.4 0.6])]
                       [(result "a" [0.1 0.9])]])
          => {:one-network [0.5 0.0] :averaged-seeds [1.0 0.0] :both-models 0.0}))
+
+(facts "about final-test"
+       (with-redefs [core/with-vectors identity
+                     core/prepare identity
+                     core/seeds [1 2]
+                     core/network-results (fn [seed groups] {:test [[seed (:test groups)]]})]
+         (final-test [{:actor 1} {:actor 21} {:actor 23}] {}) => [[1 [{:actor 23}]]
+                                                                  [2 [{:actor 23}]]]))

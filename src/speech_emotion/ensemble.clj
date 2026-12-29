@@ -36,8 +36,15 @@
   "One result per recording, probabilities averaged."
   [results]
   (for [same (vals (group-by :path results))
-        :let [mean (apply mapv (comp analysis/average vector) (map :probabilities same))]]
+        :let [mean (analysis/mean-row (map :probabilities same))]]
     (assoc (first same) :probabilities mean :predicted (analysis/best-emotion mean))))
+
+(defn final-test
+  "Test actors' results, trained on the others."
+  [recordings settings]
+  (with-redefs-fn settings
+    #(let [groups (core/prepare (analysis/split-by-actor (core/with-vectors recordings)))]
+       (vec (mapcat (fn [seed] (:test (core/network-results seed groups))) core/seeds)))))
 
 (defn accuracies
   "Accuracy of each model and of both."
@@ -50,9 +57,12 @@
 (defn -main
   [folder & [mode]]
   (with-redefs [core/mixed-actors (= mode "mixed")]
-    (let [extracted (core/extract-all (development folder) (core/progress-counter))
-          results (mapv #(cv-results extracted %) models)]
-      (spit (if core/mixed-actors "mixed-predictions.edn" "predictions.edn")
-            (prn-str results))
-      (println "Mixed actors:" core/mixed-actors (accuracies results))))
+    (let [test? (= mode "test")
+          recordings (if test?
+                       (filter :speech? (core/load-dataset folder))
+                       (development folder))
+          extracted (core/extract-all recordings (core/progress-counter))
+          results (mapv #((if test? final-test cv-results) extracted %) models)]
+      (spit (str (or mode "cv") "-predictions.edn") (prn-str results))
+      (println "Mode:" (or mode "cv") (accuracies results))))
   (shutdown-agents))

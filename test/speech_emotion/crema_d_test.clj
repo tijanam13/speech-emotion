@@ -39,12 +39,15 @@
        => [[:mlp 150 [42 7 2026]] [:cnn 20 [42]]])
 
 (facts "about balance"
-       (frequencies (map :emotion (balance [{:emotion :calm} {:emotion :sad} {:emotion :surprised}])))
+       (frequencies (map :emotion (balance [{:emotion :calm} {:emotion :sad}
+                                            {:emotion :surprised}])))
        => {:calm 8 :sad 1 :surprised 8})
 
 (facts "about joint-results"
        (with-redefs [extract identity
                      core/cross-validate (fn [folds fold-key recordings]
-                                           [recordings [(= folds joint-folds) fold-key core/hidden]])]
-         (joint-results [{:emotion :calm} {:emotion :sad}] {#'core/hidden 5})
-         => [{:emotion :calm} {:emotion :sad} true :actor 5]))
+                                           [recordings [{:path [(= folds joint-folds) fold-key
+                                                                core/hidden]}]])]
+         (map :path (joint-results [{:emotion :calm :path "a"} {:emotion :sad :path "b"}]
+                                   {#'core/hidden 5}))
+         => ["a" "b" [true :actor 5]]))
